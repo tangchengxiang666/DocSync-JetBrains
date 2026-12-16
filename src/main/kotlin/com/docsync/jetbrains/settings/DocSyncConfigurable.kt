@@ -70,7 +70,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         override fun isCellEditable(row: Int, column: Int): Boolean = true
     }
     private val mappingTable = JBTable(mappingTableModel).apply {
-        setSelectionMode(ListSelectionModel.SINGLE_SELECTION)
+        setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION)
         rowHeight = 24
         putClientProperty("terminateEditOnFocusLost", true)
     }
@@ -213,9 +213,26 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         val removeRowBtn = JButton("- 删除选中").apply {
             addActionListener {
                 stopEditing()
-                val row = mappingTable.selectedRow
-                if (row >= 0) {
-                    mappingTableModel.removeRow(row)
+                val rows = mappingTable.selectedRows
+                if (rows.isNotEmpty()) {
+                    rows.sortedDescending().forEach { mappingTableModel.removeRow(it) }
+                }
+            }
+        }
+        val clearRowsBtn = JButton("清空").apply {
+            addActionListener {
+                stopEditing()
+                if (mappingTableModel.rowCount == 0) return@addActionListener
+                val confirm = Messages.showYesNoDialog(
+                    project,
+                    "确认清空全部 ${mappingTableModel.rowCount} 条多模块映射配置？",
+                    "确认清空",
+                    "确认清空",
+                    "取消",
+                    Messages.getWarningIcon()
+                )
+                if (confirm == Messages.YES) {
+                    mappingTableModel.rowCount = 0
                 }
             }
         }
@@ -244,6 +261,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         val toolbar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
             add(addRowBtn)
             add(removeRowBtn)
+            add(clearRowsBtn)
             add(importModulesBtn)
         }
         return JPanel(BorderLayout(0, 6)).apply {

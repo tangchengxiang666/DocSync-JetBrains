@@ -449,14 +449,22 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
 
     private fun resolveModuleNameForFile(sourceFile: String): String {
         if (sourceFile.isBlank()) return ""
-        val normFile = sourceFile.replace('\\', '/')
+        val rawFile = java.io.File(sourceFile)
+        val absFile = if (rawFile.isAbsolute) {
+            rawFile
+        } else {
+            val base = project.basePath
+            if (!base.isNullOrBlank()) java.io.File(base, sourceFile) else rawFile
+        }
+        val normFile = absFile.normalize().path.replace('\\', '/')
         // Longest module content-root prefix wins (handles parent/child multi-module Maven trees)
         var bestName = ""
         var bestLen = -1
         for ((modName, root) in moduleRootMap) {
-            if (normFile.startsWith("$root/", ignoreCase = true) || normFile.equals(root, ignoreCase = true)) {
-                if (root.length > bestLen) {
-                    bestLen = root.length
+            val normRoot = java.io.File(root).normalize().path.replace('\\', '/').trimEnd('/')
+            if (normFile.startsWith("$normRoot/", ignoreCase = true) || normFile.equals(normRoot, ignoreCase = true)) {
+                if (normRoot.length > bestLen) {
+                    bestLen = normRoot.length
                     bestName = modName
                 }
             }
