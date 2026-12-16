@@ -12,11 +12,13 @@ import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.ide.CopyPasteManager
+import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.wm.ToolWindow
@@ -118,8 +120,11 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
 
     private val summaryLabel = JBLabel("尚未扫描 — 点击「全量扫描」或「增量扫描」加载接口比对清单")
     private val severityFilterBox = ComboBox(arrayOf("全部", "破坏性 (BREAKING)", "警告 (WARNING)", "僵尸接口 (ZOMBIE)"))
+    private val moduleFilterBox = ComboBox(arrayOf("全部模块"))
     private val moduleScopeBox = ComboBox<String>()
-    private val searchField = JBTextField(18).apply {
+    private val moduleRootMap = LinkedHashMap<String, String>()
+    private var suppressModuleFilterEvent = false
+    private val searchField = JBTextField(16).apply {
         emptyText.text = "搜索接口路径或方法..."
     }
 
@@ -242,12 +247,8 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                 val colIdx = endpointTable.columnAtPoint(e.point)
                 if (rowIdx < 0 || rowIdx >= visibleRows.size) return
                 val ep = visibleRows[rowIdx].drift
-                if (SwingUtilities.isLeftMouseButton(e) && e.clickCount == 2) {
-                    if (colIdx == 3) {
-                        copyPathToClipboard(ep.path)
-                    } else if (colIdx != 0) {
-                        SpringSourceNavigator.navigateToEndpoint(project, ep)
-                    }
+                if (SwingUtilities.isLeftMouseButton(e) && e.clickCount == 2 && colIdx != 0) {
+                    SpringSourceNavigator.navigateToEndpoint(project, ep)
                 }
             }
 
@@ -320,6 +321,9 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         })
 
         severityFilterBox.addActionListener { applyFilters() }
+        moduleFilterBox.addActionListener {
+            if (!suppressModuleFilterEvent) applyFilters()
+        }
         searchField.document.addDocumentListener(object : DocumentListener {
             override fun insertUpdate(e: DocumentEvent?) = applyFilters()
             override fun removeUpdate(e: DocumentEvent?) = applyFilters()
@@ -345,6 +349,8 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         val filterBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2)).apply {
             add(JBLabel("级别:"))
             add(severityFilterBox)
+            add(JBLabel("模块:"))
+            add(moduleFilterBox)
             add(JBLabel("过滤:"))
             add(searchField)
             add(toggleSelectAllBtn)
@@ -384,11 +390,29 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
     private fun refreshModuleScopeOptions() {
         val prev = moduleScopeBox.selectedItem as? String
         moduleScopeBox.removeAllItems()
-        moduleScopeBox.addItem("默认（全局配置）")
+        moduleRootMap.clear()
+        moduleScopeBox.addItem("默认（全项目）")
+
+        val added = LinkedHashSet<String>()
+        // 1. Add user-configured module mappings first
         val mappings = DocSyncSettings.getInstance(project).state.moduleMappings
         for (m in mappings) {
-            if (m.moduleOrPath.isNotBlank()) {
-                moduleScopeBox.addItem(m.moduleOrPath.trim())
+            val name = m.moduleOrPath.trim()
+            if (name.isNotEmpty() && added.add(name)) {
+                moduleScopeBox.addItem(name)
+            }
+        }
+        // 2. Auto-discover IDEA project modules and record their content root paths
+        val modules = ModuleManager.getInstance(project).modules.sortedBy { it.name }
+        for (m in modules) {
+            val name = m.name.trim()
+            if (name.isEmpty()) continue
+            val rootPath = ModuleRootManager.getInstance(m).contentRoots.firstOrNull()?.path
+            if (!rootPath.isNullOrBlank()) {
+                moduleRootMap[name] = rootPath.replace('\\', '/').trimEnd('/')
+            }
+            if (added.add(name)) {
+                moduleScopeBox.addItem(name)
             }
         }
         if (prev != null) {
@@ -403,8 +427,41 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
 
     private fun resolveSelectedScopeTarget(): ResolvedTarget? {
         if (moduleScopeBox.selectedIndex <= 0) return null
-        val selectedRule = moduleScopeBox.selectedItem as? String ?: return null
-        return DocSyncSettings.getInstance(project).resolveTarget(selectedRule, selectedRule)
+        val selectedName = moduleScopeBox.selectedItem as? String ?: return null
+        val settings = DocSyncSettings.getInstance(project)
+        val resolved = settings.resolveTarget(selectedName, selectedName)
+        // If user didn't explicitly configure srcDirOverride in mapping, use IDEA module content root
+        val mappedHasSrc = settings.state.moduleMappings.any {
+            it.moduleOrPath.trim().equals(selectedName, ignoreCase = true) && it.srcDirOverride.isNotBlank()
+        }
+        val effectiveSrc = if (mappedHasSrc) {
+            resolved.srcDir
+        } else {
+            moduleRootMap[selectedName] ?: resolved.srcDir
+        }
+        return ResolvedTarget(
+            srcDir = effectiveSrc,
+            apifoxModuleId = resolved.apifoxModuleId,
+            apifoxTargetFolderId = resolved.apifoxTargetFolderId,
+            matchedRule = selectedName
+        )
+    }
+
+    private fun resolveModuleNameForFile(sourceFile: String): String {
+        if (sourceFile.isBlank()) return ""
+        val normFile = sourceFile.replace('\\', '/')
+        // Longest module content-root prefix wins (handles parent/child multi-module Maven trees)
+        var bestName = ""
+        var bestLen = -1
+        for ((modName, root) in moduleRootMap) {
+            if (normFile.startsWith("$root/", ignoreCase = true) || normFile.equals(root, ignoreCase = true)) {
+                if (root.length > bestLen) {
+                    bestLen = root.length
+                    bestName = modName
+                }
+            }
+        }
+        return bestName
     }
 
     private fun runScan(gitDiffBase: String?) {
@@ -441,10 +498,16 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
     private fun loadReport(report: DriftReport, scopeTag: String) {
         currentReport = report
         allRows.clear()
+        val moduleCounts = LinkedHashMap<String, Int>()
         for (ep in report.endpoints) {
+            val modName = resolveModuleNameForFile(ep.sourceFile)
+            if (modName.isNotEmpty()) {
+                moduleCounts[modName] = (moduleCounts[modName] ?: 0) + 1
+            }
             // Default-select non-zombie drifted endpoints for fast sync workflow
-            allRows.add(EndpointRow(drift = ep, selected = !ep.isZombie))
+            allRows.add(EndpointRow(drift = ep, selected = !ep.isZombie, moduleName = modName))
         }
+        rebuildModuleFilterOptions(moduleCounts)
         applyFilters()
         updateSummary(scopeTag)
         if (visibleRows.isNotEmpty()) {
@@ -452,6 +515,20 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             renderSelectedDetail()
         } else {
             clearDetail()
+        }
+    }
+
+    private fun rebuildModuleFilterOptions(moduleCounts: Map<String, Int>) {
+        suppressModuleFilterEvent = true
+        try {
+            moduleFilterBox.removeAllItems()
+            moduleFilterBox.addItem("全部模块")
+            for (modName in moduleCounts.keys.sorted()) {
+                moduleFilterBox.addItem("$modName (${moduleCounts[modName]})")
+            }
+            moduleFilterBox.selectedIndex = 0
+        } finally {
+            suppressModuleFilterEvent = false
         }
     }
 
@@ -463,11 +540,19 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             3 -> "ZOMBIE"
             else -> null
         }
+        val selectedModLabel = if (moduleFilterBox.selectedIndex > 0) {
+            (moduleFilterBox.selectedItem as? String)?.substringBeforeLast(" (")?.trim()
+        } else {
+            null
+        }
         val query = searchField.text.trim().lowercase()
 
         visibleRows.clear()
         for (row in allRows) {
             if (sevFilter != null && !row.drift.severity.equals(sevFilter, ignoreCase = true)) {
+                continue
+            }
+            if (selectedModLabel != null && !row.moduleName.equals(selectedModLabel, ignoreCase = true)) {
                 continue
             }
             if (query.isNotEmpty() && !row.drift.key.lowercase().contains(query)) {
@@ -752,7 +837,8 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
     private data class EndpointRow(
         val drift: EndpointDrift,
         var selected: Boolean,
-        var synced: Boolean = false
+        var synced: Boolean = false,
+        val moduleName: String = ""
     )
 
     private inner class EndpointTableModel : AbstractTableModel() {
