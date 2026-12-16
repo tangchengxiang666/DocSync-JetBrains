@@ -43,10 +43,13 @@ object DocSyncCliRunner {
     fun isNotFoundError(result: CliResult): Boolean {
         if (result.exitCode == 0) return false
         val msg = (result.stderr + "\n" + result.stdout).lowercase()
-        return msg.contains("createprocess error=2") ||
-            msg.contains("cannot run program") ||
+        if (msg.contains("error=206") || msg.contains("filename or extension is too long")) {
+            return false
+        }
+        return msg.contains("createprocess error=2,") ||
+            msg.contains("createprocess error=2 ") ||
             msg.contains("no such file or directory") ||
-            msg.contains("not found") && msg.contains("docsync")
+            (msg.contains("not found") && msg.contains("docsync"))
     }
 
     fun checkVersion(project: Project, cliPath: String): CliResult {
@@ -124,21 +127,32 @@ object DocSyncCliRunner {
         if (!fileFilter.isNullOrBlank()) {
             args.addAll(listOf("--file", fileFilter.trim()))
         }
-        for (ep in endpointFilters) {
-            if (ep.isNotBlank()) {
-                args.addAll(listOf("--endpoints", ep.trim()))
+        val cleanFilters = endpointFilters.map { it.trim() }.filter { it.isNotEmpty() }
+        var tempEndpointsFile: File? = null
+        try {
+            if (cleanFilters.size > 20) {
+                val f = File.createTempFile("docsync-endpoints-", ".txt")
+                f.writeText(cleanFilters.joinToString("\n") + "\n", StandardCharsets.UTF_8)
+                tempEndpointsFile = f
+                args.addAll(listOf("--endpoints-file", f.absolutePath))
+            } else {
+                for (ep in cleanFilters) {
+                    args.addAll(listOf("--endpoints", ep))
+                }
             }
-        }
-        if (syncApifox) {
-            args.add("--sync-apifox")
-            if (dryRun) args.add("--dry-run")
-            val folderId = target?.apifoxTargetFolderId?.ifBlank { null } ?: s.apifoxTargetFolderId
-            if (folderId.isNotBlank()) {
-                args.addAll(listOf("--target-folder", folderId))
+            if (syncApifox) {
+                args.add("--sync-apifox")
+                if (dryRun) args.add("--dry-run")
+                val folderId = target?.apifoxTargetFolderId?.ifBlank { null } ?: s.apifoxTargetFolderId
+                if (folderId.isNotBlank()) {
+                    args.addAll(listOf("--target-folder", folderId))
+                }
             }
+            val env = buildEnv(svc)
+            return exec(project, s.cliPath, args, env)
+        } finally {
+            tempEndpointsFile?.delete()
         }
-        val env = buildEnv(svc)
-        return exec(project, s.cliPath, args, env)
     }
 
     private fun appendCommonFlags(
