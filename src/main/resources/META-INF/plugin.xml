@@ -1,0 +1,30 @@
+<idea-plugin>
+    <id>com.docsync.jetbrains</id>
+    <name>DocSync</name>
+    <vendor url="https://docsync.tangchengxiang.win:8443">tangchengxiang666</vendor>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.java</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <projectService serviceImplementation="com.docsync.jetbrains.settings.DocSyncSettings"/>
+
+        <projectConfigurable
+                parentId="tools"
+                instance="com.docsync.jetbrains.settings.DocSyncConfigurable"
+                id="com.docsync.jetbrains.settings.DocSyncConfigurable"
+                displayName="DocSync"/>
+
+        <codeInsight.lineMarkerProvider
+                language="JAVA"
+                implementationClass="com.docsync.jetbrains.spring.SpringEndpointLineMarkerProvider"/>
+
+        <toolWindow
+                id="DocSync"
+                anchor="bottom"
+                icon="/icons/docsync.svg"
+                factoryClass="com.docsync.jetbrains.ui.DocSyncToolWindowFactory"/>
+
+        <notificationGroup id="DocSync Notifications" displayType="BALLOON"/>
+    </extensions>
+</idea-plugin>

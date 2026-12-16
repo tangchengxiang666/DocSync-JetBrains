@@ -1,0 +1,33 @@
+name: Build Plugin
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Build IntelliJ Plugin ZIP
+        run: gradle buildPlugin --no-daemon
+
+      - name: Upload Plugin ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: docsync-jetbrains-plugin
+          path: build/distributions/*.zip
