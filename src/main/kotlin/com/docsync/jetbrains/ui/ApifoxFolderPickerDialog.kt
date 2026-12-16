@@ -3,9 +3,7 @@ package com.docsync.jetbrains.ui
 import com.docsync.jetbrains.cli.DocSyncCliRunner
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.progress.ProgressIndicator
-import com.intellij.openapi.progress.ProgressManager
-import com.intellij.openapi.progress.Task
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.Messages
@@ -16,11 +14,13 @@ import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTabbedPane
 import com.intellij.ui.components.JBTextField
 import com.intellij.ui.treeStructure.Tree
+import com.intellij.util.concurrency.AppExecutorUtil
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.util.concurrent.ConcurrentHashMap
 import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JComponent
@@ -78,6 +78,8 @@ class ApifoxFolderPickerDialog(
     var selectedModuleId: String = initialModuleId.trim()
         private set
 
+    private val refreshBtn = JButton("🔄 刷新目录")
+
     init {
         title = "选择 Apifox 上传目录 — 项目 $projectId"
         setOKButtonText("确定")
@@ -86,8 +88,7 @@ class ApifoxFolderPickerDialog(
             allEndpointFolders.add(selectedFolderPath)
         }
         init()
-        rebuildTrees()
-        loadFoldersFromApifox()
+        loadFoldersFromApifox(forceRefresh = false)
     }
 
     private fun createFolderTree(model: DefaultTreeModel): Tree {
@@ -129,9 +130,7 @@ class ApifoxFolderPickerDialog(
     }
 
     override fun createCenterPanel(): JComponent {
-        val refreshBtn = JButton("🔄 刷新目录").apply {
-            addActionListener { loadFoldersFromApifox() }
-        }
+        refreshBtn.addActionListener { loadFoldersFromApifox(forceRefresh = true) }
         val newFolderBtn = JButton("+ 新建目录 / 子目录").apply {
             addActionListener { promptCreateFolder() }
         }
@@ -178,42 +177,73 @@ class ApifoxFolderPickerDialog(
         }
     }
 
-    private fun loadFoldersFromApifox() {
+    private fun cacheKey(mid: String): String =
+        "${baseUrl.trim()}|${projectId.trim()}|${mid.trim()}"
+
+    private fun loadFoldersFromApifox(forceRefresh: Boolean) {
         val mid = moduleIdField.text.trim()
         selectedModuleId = mid
+        val key = cacheKey(mid)
+
+        if (!forceRefresh) {
+            val cached = folderCache[key]
+            if (cached != null && (System.currentTimeMillis() - cached.fetchedAtMs) <= CACHE_TTL_MS) {
+                applyLoadedFolders(cached.endpointFolders, cached.schemaFolders, fromCache = true)
+                return
+            }
+        }
+
+        rebuildTrees()
+        refreshBtn.isEnabled = false
         statusLabel.text = "正在从 Apifox 拉取目录树..."
 
-        ProgressManager.getInstance().run(object : Task.Backgroundable(
-            project,
-            "DocSync: 正在拉取 Apifox 项目 $projectId 目录树...",
-            true
-        ) {
-            override fun run(indicator: ProgressIndicator) {
-                indicator.isIndeterminate = true
-                val res = DocSyncCliRunner.fetchApifoxFolders(
-                    project = project,
-                    projectId = projectId,
-                    moduleId = mid,
-                    baseUrl = baseUrl,
-                    tokenOverride = tokenOverride
-                )
-                ApplicationManager.getApplication().invokeLater {
-                    if (res.error != null) {
-                        statusLabel.text = "拉取失败：${res.error}"
-                        return@invokeLater
-                    }
-                    allEndpointFolders.clear()
-                    allEndpointFolders.addAll(res.endpointFolders)
-                    if (selectedFolderPath.isNotEmpty() && !selectedFolderPath.all { it.isDigit() }) {
-                        allEndpointFolders.add(selectedFolderPath)
-                    }
-                    allSchemaFolders.clear()
-                    allSchemaFolders.addAll(res.schemaFolders)
-                    rebuildTrees()
-                    statusLabel.text = "已加载 ${res.endpointFolders.size} 个接口目录 · ${res.schemaFolders.size} 个模型目录"
+        AppExecutorUtil.getAppExecutorService().execute {
+            val res = DocSyncCliRunner.fetchApifoxFolders(
+                project = project,
+                projectId = projectId,
+                moduleId = mid,
+                baseUrl = baseUrl,
+                tokenOverride = tokenOverride
+            )
+            ApplicationManager.getApplication().invokeLater({
+                refreshBtn.isEnabled = true
+                if (isDisposed) return@invokeLater
+                if (res.error != null) {
+                    statusLabel.text = "拉取失败：${res.error}"
+                    return@invokeLater
                 }
-            }
-        })
+                folderCache[key] = CachedFolders(
+                    endpointFolders = res.endpointFolders,
+                    schemaFolders = res.schemaFolders,
+                    fetchedAtMs = System.currentTimeMillis()
+                )
+                applyLoadedFolders(res.endpointFolders, res.schemaFolders, fromCache = false)
+            }, ModalityState.any())
+        }
+    }
+
+    private fun applyLoadedFolders(epFolders: List<String>, scFolders: List<String>, fromCache: Boolean) {
+        allEndpointFolders.clear()
+        allEndpointFolders.addAll(epFolders)
+        if (selectedFolderPath.isNotEmpty() && !selectedFolderPath.all { it.isDigit() }) {
+            allEndpointFolders.add(selectedFolderPath)
+        }
+        allSchemaFolders.clear()
+        allSchemaFolders.addAll(scFolders)
+        rebuildTrees()
+        val cacheHint = if (fromCache) "（缓存秒开，点刷新可同步最新）" else ""
+        statusLabel.text = "已加载 ${epFolders.size} 个接口目录 · ${scFolders.size} 个模型目录$cacheHint"
+    }
+
+    private data class CachedFolders(
+        val endpointFolders: List<String>,
+        val schemaFolders: List<String>,
+        val fetchedAtMs: Long
+    )
+
+    companion object {
+        private const val CACHE_TTL_MS = 5 * 60 * 1000L // 5 minutes
+        private val folderCache = ConcurrentHashMap<String, CachedFolders>()
     }
 
     private fun promptCreateFolder() {
