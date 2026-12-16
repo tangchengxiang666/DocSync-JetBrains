@@ -10,6 +10,7 @@ import com.docsync.jetbrains.spring.SpringEndpointLineMarkerProvider
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressManager
@@ -31,14 +32,21 @@ import com.intellij.ui.table.JBTable
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
+import java.awt.Cursor
 import java.awt.FlowLayout
 import java.awt.Font
+import java.awt.datatransfer.StringSelection
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import java.util.concurrent.ConcurrentHashMap
 import javax.swing.BoxLayout
 import javax.swing.JButton
+import javax.swing.JMenuItem
 import javax.swing.JPanel
+import javax.swing.JPopupMenu
 import javax.swing.JTable
 import javax.swing.ListSelectionModel
+import javax.swing.SwingUtilities
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
 import javax.swing.table.AbstractTableModel
@@ -145,7 +153,9 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
 
     private val detailTitleLabel = JBLabel("选择左侧任意接口查看漂移明细").apply {
         font = font.deriveFont(Font.BOLD, 13f)
+        toolTipText = "点击复制接口路径"
     }
+    private val detailCopyPathBtn = JButton("📋 复制路径").apply { isEnabled = false }
     private val detailSyncOneBtn = JButton("⚡ 同步此接口").apply { isEnabled = false }
     private val detailPreviewOneBtn = JButton("📄 预览补丁").apply { isEnabled = false }
     private val detailTableModel = object : DefaultTableModel(
@@ -201,6 +211,16 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         previewSelectedBtn.isEnabled = false
         previewSelectedBtn.addActionListener { previewSelectedEndpoints() }
 
+        detailCopyPathBtn.addActionListener {
+            val row = selectedVisibleRow() ?: return@addActionListener
+            copyPathToClipboard(row.drift.path)
+        }
+        detailTitleLabel.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                val row = selectedVisibleRow() ?: return
+                copyPathToClipboard(row.drift.path)
+            }
+        })
         detailSyncOneBtn.addActionListener {
             val row = selectedVisibleRow() ?: return@addActionListener
             syncEndpointsWithConfirm(listOf(row.drift.key))
@@ -209,6 +229,47 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             val row = selectedVisibleRow() ?: return@addActionListener
             previewEndpoints(listOf(row.drift.key), row.drift.key)
         }
+
+        endpointTable.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                val rowIdx = endpointTable.rowAtPoint(e.point)
+                val colIdx = endpointTable.columnAtPoint(e.point)
+                if (rowIdx < 0 || rowIdx >= visibleRows.size) return
+                val ep = visibleRows[rowIdx].drift
+                if (SwingUtilities.isLeftMouseButton(e) && e.clickCount == 2 && colIdx == 3) {
+                    copyPathToClipboard(ep.path)
+                }
+            }
+
+            override fun mousePressed(e: MouseEvent) = maybeShowContextMenu(e)
+            override fun mouseReleased(e: MouseEvent) = maybeShowContextMenu(e)
+
+            private fun maybeShowContextMenu(e: MouseEvent) {
+                if (!e.isPopupTrigger) return
+                val rowIdx = endpointTable.rowAtPoint(e.point)
+                if (rowIdx < 0 || rowIdx >= visibleRows.size) return
+                endpointTable.setRowSelectionInterval(rowIdx, rowIdx)
+                val ep = visibleRows[rowIdx].drift
+                val menu = JPopupMenu().apply {
+                    add(JMenuItem("📋 复制接口路径 (${ep.path})").apply {
+                        addActionListener { copyPathToClipboard(ep.path) }
+                    })
+                    add(JMenuItem("📋 复制完整接口 (${ep.key})").apply {
+                        addActionListener { copyPathToClipboard(ep.key) }
+                    })
+                    if (!ep.isZombie) {
+                        addSeparator()
+                        add(JMenuItem("📄 预览 OpenAPI 补丁").apply {
+                            addActionListener { previewEndpoints(listOf(ep.key), ep.key) }
+                        })
+                        add(JMenuItem("⚡ 同步此接口到 Apifox").apply {
+                            addActionListener { syncEndpointsWithConfirm(listOf(ep.key)) }
+                        })
+                    }
+                }
+                menu.show(e.component, e.x, e.y)
+            }
+        })
 
         severityFilterBox.addActionListener { applyFilters() }
         searchField.document.addDocumentListener(object : DocumentListener {
@@ -251,6 +312,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         val detailHeader = JPanel(BorderLayout(8, 0)).apply {
             add(detailTitleLabel, BorderLayout.CENTER)
             val rightBtns = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 2)).apply {
+                add(detailCopyPathBtn)
                 add(detailPreviewOneBtn)
                 add(detailSyncOneBtn)
             }
@@ -481,6 +543,8 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         }
         val ep = row.drift
         detailTitleLabel.text = "${ep.method} ${ep.path}  [${localizeSeverity(if (row.synced) "SYNCED" else ep.severity)}]  (${ep.items.size} 处差异)"
+        detailTitleLabel.cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        detailCopyPathBtn.isEnabled = true
         detailSyncOneBtn.isEnabled = !ep.isZombie
         detailPreviewOneBtn.isEnabled = !ep.isZombie
 
@@ -499,9 +563,19 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
 
     private fun clearDetail() {
         detailTitleLabel.text = "选择左侧任意接口查看漂移明细"
+        detailTitleLabel.cursor = Cursor.getDefaultCursor()
+        detailCopyPathBtn.isEnabled = false
         detailSyncOneBtn.isEnabled = false
         detailPreviewOneBtn.isEnabled = false
         detailTableModel.rowCount = 0
+    }
+
+    private fun copyPathToClipboard(text: String) {
+        CopyPasteManager.getInstance().setContents(StringSelection(text))
+        NotificationGroupManager.getInstance()
+            .getNotificationGroup("DocSync Notifications")
+            .createNotification("已复制到剪贴板", text, NotificationType.INFORMATION)
+            .notify(project)
     }
 
     private fun syncSelectedEndpoints() {
