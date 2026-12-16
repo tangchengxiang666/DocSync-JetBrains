@@ -45,8 +45,9 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
             DocSyncIcons.Logo,
             { "DocSync: ${endpoint.key} (点击检测漂移或同步到 Apifox)" },
             { mouseEvent, elt ->
-                val target = resolveElementTarget(elt)
-                val controllerFile = elt.containingFile?.virtualFile?.path
+                val (target, controllerFile) = ApplicationManager.getApplication().runReadAction<Pair<ResolvedTarget, String?>> {
+                    resolveElementTarget(elt) to elt.containingFile?.virtualFile?.path
+                }
                 showActionPopup(mouseEvent, elt.project, endpoint, target, controllerFile)
             },
             GutterIconRenderer.Alignment.LEFT,

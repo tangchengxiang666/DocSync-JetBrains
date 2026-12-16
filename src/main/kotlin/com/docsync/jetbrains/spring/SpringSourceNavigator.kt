@@ -3,10 +3,12 @@ package com.docsync.jetbrains.spring
 import com.docsync.jetbrains.cli.EndpointDrift
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiArrayType
 import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiClassType
@@ -18,7 +20,6 @@ import com.intellij.psi.PsiParameter
 import com.intellij.psi.PsiType
 import com.intellij.psi.impl.java.stubs.index.JavaAnnotationIndex
 import com.intellij.psi.search.GlobalSearchScope
-import com.intellij.util.PsiNavigateUtil
 import java.io.File
 
 object SpringSourceNavigator {
@@ -37,20 +38,37 @@ object SpringSourceNavigator {
         "org.springframework.http.ResponseEntity"
     )
 
+    private data class NavTarget(
+        val file: VirtualFile,
+        val offset: Int = -1,
+        val line: Int = 0
+    )
+
+    private data class FieldNavResult(
+        val target: NavTarget?,
+        val fallbackMethodName: String? = null
+    )
+
     fun navigateToEndpoint(project: Project, drift: EndpointDrift) {
         if (DumbService.isDumb(project)) {
             notifyInfo(project, "IDE 正在建立索引", "请稍候索引完成后再跳转。")
             return
         }
-        val method = findEndpointMethod(project, drift)
-        if (method != null) {
-            PsiNavigateUtil.navigate(method)
-            return
+        val navTarget = ApplicationManager.getApplication().runReadAction<NavTarget?> {
+            val method = findEndpointMethod(project, drift)
+            if (method != null) {
+                psiElementToNavTarget(method)
+            } else {
+                val vf = resolveVirtualFile(project, drift.sourceFile)
+                if (vf != null) {
+                    NavTarget(vf, offset = -1, line = (drift.line - 1).coerceAtLeast(0))
+                } else {
+                    null
+                }
+            }
         }
-        val vf = resolveVirtualFile(project, drift.sourceFile)
-        if (vf != null) {
-            val lineIdx = (drift.line - 1).coerceAtLeast(0)
-            OpenFileDescriptor(project, vf, lineIdx, 0).navigate(true)
+        if (navTarget != null) {
+            openNavTarget(project, navTarget)
             return
         }
         notifyInfo(project, "未找到接口声明", "代码中未定位到 ${drift.key}（可能是文档残留的僵尸接口）。")
@@ -61,28 +79,52 @@ object SpringSourceNavigator {
             notifyInfo(project, "IDE 正在建立索引", "请稍候索引完成后再跳转。")
             return
         }
-        val method = findEndpointMethod(project, drift)
-        if (method == null) {
-            navigateToEndpoint(project, drift)
-            return
-        }
         val cleanPath = fieldPath.trim()
-        if (cleanPath.isEmpty() || cleanPath == "-" || cleanPath == "endpoint") {
-            PsiNavigateUtil.navigate(method)
-            return
+        val result = ApplicationManager.getApplication().runReadAction<FieldNavResult> {
+            val method = findEndpointMethod(project, drift)
+            if (method == null) {
+                val vf = resolveVirtualFile(project, drift.sourceFile)
+                val fallback = vf?.let { NavTarget(it, offset = -1, line = (drift.line - 1).coerceAtLeast(0)) }
+                return@runReadAction FieldNavResult(fallback)
+            }
+            if (cleanPath.isEmpty() || cleanPath == "-" || cleanPath == "endpoint") {
+                return@runReadAction FieldNavResult(psiElementToNavTarget(method))
+            }
+            val target = resolveFieldTarget(method, cleanPath)
+            if (target != null) {
+                FieldNavResult(psiElementToNavTarget(target))
+            } else {
+                FieldNavResult(psiElementToNavTarget(method), fallbackMethodName = method.name)
+            }
         }
 
-        val target = resolveFieldTarget(method, cleanPath)
-        if (target != null) {
-            PsiNavigateUtil.navigate(target)
+        if (result.target != null) {
+            openNavTarget(project, result.target)
+            if (result.fallbackMethodName != null) {
+                notifyInfo(
+                    project,
+                    "已跳转到接口方法",
+                    "未在代码中找到字段 $cleanPath（可能已删除或为动态结构），已定位到接口方法 ${result.fallbackMethodName}。"
+                )
+            }
         } else {
-            PsiNavigateUtil.navigate(method)
-            notifyInfo(
-                project,
-                "已跳转到接口方法",
-                "未在代码中找到字段 $cleanPath（可能已删除或为动态结构），已定位到接口方法 ${method.name}。"
-            )
+            notifyInfo(project, "未找到接口声明", "代码中未定位到 ${drift.key}（可能是文档残留的僵尸接口）。")
         }
+    }
+
+    private fun psiElementToNavTarget(element: PsiElement): NavTarget? {
+        val navEl = element.navigationElement ?: element
+        val vf = navEl.containingFile?.virtualFile ?: return null
+        return NavTarget(vf, offset = navEl.textOffset.coerceAtLeast(0))
+    }
+
+    private fun openNavTarget(project: Project, target: NavTarget) {
+        val desc = if (target.offset >= 0) {
+            OpenFileDescriptor(project, target.file, target.offset)
+        } else {
+            OpenFileDescriptor(project, target.file, target.line, 0)
+        }
+        desc.navigate(true)
     }
 
     private fun findEndpointMethod(project: Project, drift: EndpointDrift): PsiMethod? {
