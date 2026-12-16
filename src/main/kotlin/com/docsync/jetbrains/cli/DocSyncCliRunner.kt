@@ -209,6 +209,9 @@ object DocSyncCliRunner {
         if (s.uiLang.isNotBlank() && s.uiLang != "auto") {
             args.addAll(listOf("--ui-lang", s.uiLang))
         }
+        if (s.checkDescriptions) {
+            args.add("--check-descriptions")
+        }
     }
 
     private fun buildEnv(svc: DocSyncSettings): Map<String, String> {

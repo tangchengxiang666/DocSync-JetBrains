@@ -7,8 +7,6 @@ import com.docsync.jetbrains.cli.EndpointDrift
 import com.docsync.jetbrains.settings.DocSyncIgnoreWriter
 import com.docsync.jetbrains.settings.DocSyncSettings
 import com.docsync.jetbrains.settings.ResolvedTarget
-import com.docsync.jetbrains.spring.SpringEndpointLineMarkerProvider
-import com.docsync.jetbrains.spring.SpringSourceNavigator
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
@@ -221,7 +219,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
 
         detailJumpBtn.addActionListener {
             val row = selectedVisibleRow() ?: return@addActionListener
-            SpringSourceNavigator.navigateToEndpoint(project, row.drift)
+            DocSyncSourceNavigator.navigateToEndpoint(project, row.drift)
         }
         detailCopyPathBtn.addActionListener {
             val row = selectedVisibleRow() ?: return@addActionListener
@@ -249,7 +247,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                 if (rowIdx < 0 || rowIdx >= visibleRows.size) return
                 val ep = visibleRows[rowIdx].drift
                 if (SwingUtilities.isLeftMouseButton(e) && e.clickCount == 2 && colIdx != 0) {
-                    SpringSourceNavigator.navigateToEndpoint(project, ep)
+                    DocSyncSourceNavigator.navigateToEndpoint(project, ep)
                 }
             }
 
@@ -265,7 +263,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                 val menu = JPopupMenu().apply {
                     if (!ep.isZombie) {
                         add(JMenuItem("📍 跳转到接口声明").apply {
-                            addActionListener { SpringSourceNavigator.navigateToEndpoint(project, ep) }
+                            addActionListener { DocSyncSourceNavigator.navigateToEndpoint(project, ep) }
                         })
                         addSeparator()
                     }
@@ -300,7 +298,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                 if (detailIdx < 0 || detailIdx >= detailTableModel.rowCount) return
                 val epRow = selectedVisibleRow() ?: return
                 val fieldPath = detailTableModel.getValueAt(detailIdx, 2)?.toString().orEmpty()
-                SpringSourceNavigator.navigateToField(project, epRow.drift, fieldPath)
+                DocSyncSourceNavigator.navigateToField(project, epRow.drift, fieldPath)
             }
 
             override fun mousePressed(e: MouseEvent) = maybeShowDetailMenu(e)
@@ -316,7 +314,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                 val leafField = fieldPath.substringAfterLast('.').removeSuffix("[]").trim()
                 val menu = JPopupMenu().apply {
                     add(JMenuItem("📍 跳转到字段定义 ($fieldPath)").apply {
-                        addActionListener { SpringSourceNavigator.navigateToField(project, epRow.drift, fieldPath) }
+                        addActionListener { DocSyncSourceNavigator.navigateToField(project, epRow.drift, fieldPath) }
                     })
                     add(JMenuItem("📋 复制字段路径").apply {
                         addActionListener { copyPathToClipboard(fieldPath) }
@@ -490,6 +488,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
     }
 
     private fun runScan(gitDiffBase: String?) {
+        DocSyncPlatformSupport.saveAllDocumentsNow()
         val target = resolveSelectedScopeTarget()
         val scopeTag = target?.matchedRule?.let { " [$it]" }.orEmpty()
         val title = if (gitDiffBase == null) {
@@ -505,7 +504,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                 val parsed = DriftReportParser.parse(res.stdout)
                 ApplicationManager.getApplication().invokeLater {
                     if (DocSyncCliRunner.isNotFoundError(res)) {
-                        SpringEndpointLineMarkerProvider.notifyCliError(project, "DocSync CLI 未安装", res)
+                        DocSyncPlatformSupport.notifyCliError(project, "DocSync CLI 未安装", res)
                         return@invokeLater
                     }
                     if (parsed == null) {
@@ -621,6 +620,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             "missing_in_doc" -> "文档缺失"
             "missing_in_code" -> "代码已删"
             "path_param_name" -> "路径参数差异"
+            "description_changed" -> "说明变更"
             else -> changeType
         }
     }
@@ -661,6 +661,9 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             "missing_in_doc" -> "代码中存在此接口，文档中缺失"
             "missing_in_code" -> "文档中存在此接口，代码中未找到（疑似僵尸接口）"
             "path_param_name" -> msg.replace("path param name changed", "路径参数名不一致", ignoreCase = true)
+            "description_changed" -> msg
+                .replace("description changed", "说明变更", ignoreCase = true)
+                .replace("description added in code", "代码新增说明", ignoreCase = true)
             else -> msg
         }
     }
@@ -830,6 +833,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             Messages.getQuestionIcon()
         )
         if (choice != Messages.YES) return
+        DocSyncPlatformSupport.saveAllDocumentsNow()
 
         ProgressManager.getInstance().run(object : Task.Backgroundable(
             project,
@@ -869,7 +873,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                         updateSelectionButtons()
                         summaryLabel.text = "✓ 已同步 ${endpointKeys.size} 个接口到 Apifox（可点击「全量扫描」随时刷新）"
                     } else {
-                        SpringEndpointLineMarkerProvider.notifyCliError(project, "DocSync 批量同步失败", res)
+                        DocSyncPlatformSupport.notifyCliError(project, "DocSync 批量同步失败", res)
                         val err = res.stderr.ifBlank { res.stdout }
                         DocSyncToolWindowFactory.appendOutput(project, "[BATCH SYNC FAILED]\n$err\n")
                     }
@@ -879,6 +883,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
     }
 
     private fun previewEndpoints(endpointKeys: List<String>, titleLabel: String) {
+        DocSyncPlatformSupport.saveAllDocumentsNow()
         val target = resolveSelectedScopeTarget()
         ProgressManager.getInstance().run(object : Task.Backgroundable(
             project,
@@ -902,7 +907,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                             onConfirmSync = { syncEndpointsWithConfirm(endpointKeys) }
                         ).show()
                     } else {
-                        SpringEndpointLineMarkerProvider.notifyCliError(project, "DocSync 生成补丁失败", res)
+                        DocSyncPlatformSupport.notifyCliError(project, "DocSync 生成补丁失败", res)
                     }
                 }
             }

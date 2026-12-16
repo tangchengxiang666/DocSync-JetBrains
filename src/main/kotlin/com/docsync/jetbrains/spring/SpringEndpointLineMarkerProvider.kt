@@ -6,6 +6,7 @@ import com.docsync.jetbrains.cli.DocSyncCliInstaller
 import com.docsync.jetbrains.cli.DocSyncCliRunner
 import com.docsync.jetbrains.settings.DocSyncSettings
 import com.docsync.jetbrains.settings.ResolvedTarget
+import com.docsync.jetbrains.ui.DocSyncPlatformSupport
 import com.docsync.jetbrains.ui.DocSyncToolWindowFactory
 import com.docsync.jetbrains.ui.PatchPreviewDialog
 import com.intellij.codeInsight.daemon.LineMarkerInfo
@@ -111,6 +112,7 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
             target: ResolvedTarget? = null,
             controllerFile: String? = null
         ) {
+            DocSyncPlatformSupport.saveAllDocumentsNow()
             val ruleTag = target?.matchedRule?.let { "（模块映射: $it）" }.orEmpty()
             ProgressManager.getInstance().run(object : Task.Backgroundable(
                 project,
@@ -149,6 +151,7 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
             target: ResolvedTarget,
             controllerFile: String?
         ) {
+            DocSyncPlatformSupport.saveAllDocumentsNow()
             ProgressManager.getInstance().run(object : Task.Backgroundable(
                 project,
                 "DocSync: 正在生成 ${endpoint.key} OpenAPI 补丁...",
@@ -187,6 +190,7 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
             target: ResolvedTarget,
             controllerFile: String?
         ) {
+            DocSyncPlatformSupport.saveAllDocumentsNow()
             ProgressManager.getInstance().run(object : Task.Backgroundable(
                 project,
                 "DocSync: 正在检测 ${endpoint.key} 漂移...",
@@ -212,17 +216,7 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
         }
 
         fun notifyCliError(project: Project, title: String, res: CliResult) {
-            val err = res.stderr.ifBlank { res.stdout }.ifBlank { "未知错误，请检查 Settings → Tools → DocSync 配置" }
-            val notif = NotificationGroupManager.getInstance()
-                .getNotificationGroup("DocSync Notifications")
-                .createNotification(title, err, NotificationType.ERROR)
-            if (DocSyncCliRunner.isNotFoundError(res)) {
-                notif.addAction(NotificationAction.createSimple("立即一键安装 DocSync CLI") {
-                    notif.expire()
-                    DocSyncCliInstaller.installInBackground(project)
-                })
-            }
-            notif.notify(project)
+            DocSyncPlatformSupport.notifyCliError(project, title, res)
         }
 
         private fun notify(project: Project, title: String, content: String, type: NotificationType) {

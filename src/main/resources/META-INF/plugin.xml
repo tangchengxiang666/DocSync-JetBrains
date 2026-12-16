@@ -3,8 +3,17 @@
     <name>DocSync</name>
     <vendor url="https://docsync.tangchengxiang.win:8443">tangchengxiang666</vendor>
 
+    <!-- Compatible with all JetBrains IDEs: IntelliJ IDEA, GoLand, PyCharm, WebStorm, CLion, Rider, etc. -->
     <depends>com.intellij.modules.platform</depends>
-    <depends>com.intellij.java</depends>
+    <!-- Java / Spring Boot gutter icons & PSI DTO field navigation are loaded only when Java plugin is present -->
+    <depends optional="true" config-file="docsync-java.xml">com.intellij.modules.java</depends>
+
+    <extensionPoints>
+        <extensionPoint
+                name="languageNavigator"
+                interface="com.docsync.jetbrains.ui.DocSyncLanguageNavigator"
+                dynamic="true"/>
+    </extensionPoints>
 
     <extensions defaultExtensionNs="com.intellij">
         <projectService serviceImplementation="com.docsync.jetbrains.settings.DocSyncSettings"/>
@@ -14,10 +23,6 @@
                 instance="com.docsync.jetbrains.settings.DocSyncConfigurable"
                 id="com.docsync.jetbrains.settings.DocSyncConfigurable"
                 displayName="DocSync"/>
-
-        <codeInsight.lineMarkerProvider
-                language="JAVA"
-                implementationClass="com.docsync.jetbrains.spring.SpringEndpointLineMarkerProvider"/>
 
         <editorNotificationProvider
                 implementation="com.docsync.jetbrains.spring.DocSyncDriftBannerProvider"/>

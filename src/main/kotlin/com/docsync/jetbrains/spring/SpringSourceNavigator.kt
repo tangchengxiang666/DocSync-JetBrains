@@ -1,6 +1,7 @@
 package com.docsync.jetbrains.spring
 
 import com.docsync.jetbrains.cli.EndpointDrift
+import com.docsync.jetbrains.ui.DocSyncLanguageNavigator
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
@@ -21,6 +22,24 @@ import com.intellij.psi.PsiType
 import com.intellij.psi.impl.java.stubs.index.JavaAnnotationIndex
 import com.intellij.psi.search.GlobalSearchScope
 import java.io.File
+
+class SpringJavaLanguageNavigator : DocSyncLanguageNavigator {
+    override fun navigateToEndpoint(project: Project, drift: EndpointDrift): Boolean {
+        if (drift.sourceFile.isNotBlank() && !drift.sourceFile.endsWith(".java", ignoreCase = true)) {
+            return false
+        }
+        SpringSourceNavigator.navigateToEndpoint(project, drift)
+        return true
+    }
+
+    override fun navigateToField(project: Project, drift: EndpointDrift, fieldPath: String): Boolean {
+        if (drift.sourceFile.isNotBlank() && !drift.sourceFile.endsWith(".java", ignoreCase = true)) {
+            return false
+        }
+        SpringSourceNavigator.navigateToField(project, drift, fieldPath)
+        return true
+    }
+}
 
 object SpringSourceNavigator {
 

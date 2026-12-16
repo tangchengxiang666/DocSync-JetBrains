@@ -4,6 +4,7 @@ import com.docsync.jetbrains.cli.DocSyncCliRunner
 import com.docsync.jetbrains.cli.DriftReport
 import com.docsync.jetbrains.cli.DriftReportParser
 import com.docsync.jetbrains.settings.DocSyncSettings
+import com.docsync.jetbrains.ui.DocSyncPlatformSupport
 import com.docsync.jetbrains.ui.DocSyncToolWindowFactory
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
@@ -52,10 +53,29 @@ class DocSyncFileDriftState(private val project: Project) {
         EditorNotifications.getInstance(project).updateNotifications(file)
     }
 
+    private fun isSupportedApiSourceFile(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.endsWith(".java") || lower.endsWith(".go") || lower.endsWith(".py") || lower.endsWith(".ts")
+    }
+
+    private fun looksLikeApiHandler(name: String, text: String): Boolean {
+        val lower = name.lowercase()
+        return when {
+            lower.endsWith(".java") -> text.contains("@RestController") || text.contains("@Controller")
+            lower.endsWith(".go") -> text.contains("gin.Context") ||
+                text.contains(".GET(") || text.contains(".POST(") || text.contains(".PUT(") ||
+                text.contains(".DELETE(") || text.contains(".PATCH(")
+            lower.endsWith(".py") -> text.contains("@app.") || text.contains("@router.") ||
+                text.contains("APIRouter") || text.contains("FastAPI")
+            lower.endsWith(".ts") -> text.contains("@Controller(")
+            else -> false
+        }
+    }
+
     fun scheduleCheck(file: VirtualFile) {
         val settings = DocSyncSettings.getInstance(project)
         if (!settings.state.autoCheckOnSave) return
-        if (!file.name.endsWith(".java", ignoreCase = true)) return
+        if (!isSupportedApiSourceFile(file.name)) return
 
         val stamp = System.currentTimeMillis()
         pendingChecks[file.path] = stamp
@@ -70,8 +90,8 @@ class DocSyncFileDriftState(private val project: Project) {
             } catch (_: Throwable) {
                 return@schedule
             }
-            // Only scan Spring Controller files to keep background checks ultra-fast
-            if (!text.contains("@RestController") && !text.contains("@Controller")) {
+            // Only scan API controller/handler/router files to keep background checks ultra-fast
+            if (!looksLikeApiHandler(file.name, text)) {
                 driftByFile.remove(file.path)
                 EditorNotifications.getInstance(project).updateNotifications(file)
                 return@schedule
@@ -157,6 +177,7 @@ class DocSyncDriftBannerProvider : EditorNotificationProvider {
     }
 
     private fun syncCurrentFile(project: Project, file: VirtualFile, report: DriftReport) {
+        DocSyncPlatformSupport.saveAllDocumentsNow()
         val keys = report.endpoints.filter { !it.isZombie }.map { it.key }
         if (keys.isEmpty()) return
         val settings = DocSyncSettings.getInstance(project)
@@ -190,7 +211,7 @@ class DocSyncDriftBannerProvider : EditorNotificationProvider {
                             .notify(project)
                         DocSyncToolWindowFactory.appendOutput(project, "[AUTO-SYNC OK] ${file.name}\n$detail\n")
                     } else {
-                        SpringEndpointLineMarkerProvider.notifyCliError(project, "DocSync 同步失败", res)
+                        DocSyncPlatformSupport.notifyCliError(project, "DocSync 同步失败", res)
                     }
                 }
             }

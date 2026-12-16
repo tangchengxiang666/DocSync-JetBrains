@@ -1,0 +1,12 @@
+<idea-plugin>
+    <extensions defaultExtensionNs="com.intellij">
+        <codeInsight.lineMarkerProvider
+                language="JAVA"
+                implementationClass="com.docsync.jetbrains.spring.SpringEndpointLineMarkerProvider"/>
+    </extensions>
+
+    <extensions defaultExtensionNs="com.docsync.jetbrains">
+        <languageNavigator
+                implementation="com.docsync.jetbrains.spring.SpringJavaLanguageNavigator"/>
+    </extensions>
+</idea-plugin>
