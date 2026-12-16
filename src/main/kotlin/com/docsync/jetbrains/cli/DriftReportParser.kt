@@ -16,7 +16,9 @@ data class EndpointDrift(
     val method: String,
     val path: String,
     val severity: String,
-    val items: List<DriftItem>
+    val items: List<DriftItem>,
+    val sourceFile: String = "",
+    val line: Int = 0
 ) {
     val key: String get() = "$method $path"
     val isZombie: Boolean get() = severity.equals("ZOMBIE", ignoreCase = true)
@@ -70,7 +72,9 @@ object DriftReportParser {
                             method = obj.str("method"),
                             path = obj.str("path"),
                             severity = obj.str("severity"),
-                            items = items
+                            items = items,
+                            sourceFile = obj.str("sourceFile"),
+                            line = obj.int("line")
                         )
                     )
                 }
