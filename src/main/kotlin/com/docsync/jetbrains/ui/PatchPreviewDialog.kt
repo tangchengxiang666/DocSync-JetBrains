@@ -1,5 +1,6 @@
 package com.docsync.jetbrains.ui
 
+import com.docsync.jetbrains.settings.ResolvedTarget
 import com.docsync.jetbrains.spring.SpringEndpoint
 import com.docsync.jetbrains.spring.SpringEndpointLineMarkerProvider
 import com.intellij.openapi.ide.CopyPasteManager
@@ -20,11 +21,13 @@ import javax.swing.JPanel
 class PatchPreviewDialog(
     private val project: Project,
     private val endpoint: SpringEndpoint,
-    private val patchJson: String
+    private val patchJson: String,
+    private val target: ResolvedTarget? = null
 ) : DialogWrapper(project) {
 
     init {
-        title = "DocSync OpenAPI 3.0.3 补丁预览 — ${endpoint.key}"
+        val ruleTag = target?.matchedRule?.let { " [$it]" }.orEmpty()
+        title = "DocSync OpenAPI 3.0.3 补丁预览 — ${endpoint.key}$ruleTag"
         setOKButtonText("同步到 Apifox")
         setCancelButtonText("关闭")
         init()
@@ -52,6 +55,6 @@ class PatchPreviewDialog(
 
     override fun doOKAction() {
         super.doOKAction()
-        SpringEndpointLineMarkerProvider.syncSingleEndpointToApifox(project, endpoint)
+        SpringEndpointLineMarkerProvider.syncSingleEndpointToApifox(project, endpoint, target)
     }
 }

@@ -1,6 +1,7 @@
 package com.docsync.jetbrains.cli
 
 import com.docsync.jetbrains.settings.DocSyncSettings
+import com.docsync.jetbrains.settings.ResolvedTarget
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.process.CapturingProcessHandler
 import com.intellij.openapi.project.Project
@@ -39,15 +40,28 @@ object DocSyncCliRunner {
         return raw
     }
 
+    fun isNotFoundError(result: CliResult): Boolean {
+        if (result.exitCode == 0) return false
+        val msg = (result.stderr + "\n" + result.stdout).lowercase()
+        return msg.contains("createprocess error=2") ||
+            msg.contains("cannot run program") ||
+            msg.contains("no such file or directory") ||
+            msg.contains("not found") && msg.contains("docsync")
+    }
+
     fun checkVersion(project: Project, cliPath: String): CliResult {
         return exec(project, cliPath, listOf("--version"), emptyMap())
     }
 
-    fun runCheck(project: Project, gitDiffBase: String? = null): CliResult {
+    fun runCheck(
+        project: Project,
+        gitDiffBase: String? = null,
+        target: ResolvedTarget? = null
+    ): CliResult {
         val svc = DocSyncSettings.getInstance(project)
         val s = svc.state
         val args = mutableListOf("check", "--no-color")
-        appendCommonFlags(args, s, syncApifox = false)
+        appendCommonFlags(args, s, target, syncApifox = false)
         if (!gitDiffBase.isNullOrBlank()) {
             args.addAll(listOf("--git-diff", gitDiffBase.trim()))
         }
@@ -59,29 +73,37 @@ object DocSyncCliRunner {
         project: Project,
         endpointFilter: String? = null,
         syncApifox: Boolean = false,
-        dryRun: Boolean = false
+        dryRun: Boolean = false,
+        target: ResolvedTarget? = null
     ): CliResult {
         val svc = DocSyncSettings.getInstance(project)
         val s = svc.state
         val args = mutableListOf("patch", "--format", "json")
-        appendCommonFlags(args, s, syncApifox = syncApifox)
+        appendCommonFlags(args, s, target, syncApifox = syncApifox)
         if (!endpointFilter.isNullOrBlank()) {
             args.addAll(listOf("--endpoints", endpointFilter))
         }
         if (syncApifox) {
             args.add("--sync-apifox")
             if (dryRun) args.add("--dry-run")
-            if (s.apifoxTargetFolderId.isNotBlank()) {
-                args.addAll(listOf("--target-folder", s.apifoxTargetFolderId))
+            val folderId = target?.apifoxTargetFolderId?.ifBlank { null } ?: s.apifoxTargetFolderId
+            if (folderId.isNotBlank()) {
+                args.addAll(listOf("--target-folder", folderId))
             }
         }
         val env = buildEnv(svc)
         return exec(project, s.cliPath, args, env)
     }
 
-    private fun appendCommonFlags(args: MutableList<String>, s: DocSyncSettings.State, syncApifox: Boolean) {
-        if (s.srcDir.isNotBlank()) {
-            args.addAll(listOf("--src", s.srcDir))
+    private fun appendCommonFlags(
+        args: MutableList<String>,
+        s: DocSyncSettings.State,
+        target: ResolvedTarget?,
+        syncApifox: Boolean
+    ) {
+        val srcDir = target?.srcDir?.ifBlank { null } ?: s.srcDir
+        if (srcDir.isNotBlank()) {
+            args.addAll(listOf("--src", srcDir))
         }
         if (s.specPath.isNotBlank()) {
             args.addAll(listOf("--spec", s.specPath))
@@ -93,8 +115,9 @@ object DocSyncCliRunner {
         if (syncApifox && s.apifoxProjectId.isNotBlank() && !args.contains("--apifox-project")) {
             args.addAll(listOf("--apifox-project", s.apifoxProjectId))
         }
-        if (s.apifoxModuleId.isNotBlank()) {
-            args.addAll(listOf("--apifox-module", s.apifoxModuleId))
+        val moduleId = target?.apifoxModuleId?.ifBlank { null } ?: s.apifoxModuleId
+        if (moduleId.isNotBlank()) {
+            args.addAll(listOf("--apifox-module", moduleId))
         }
         if (s.apifoxBaseUrl.isNotBlank()) {
             args.addAll(listOf("--apifox-base-url", s.apifoxBaseUrl))

@@ -1,6 +1,8 @@
 package com.docsync.jetbrains.ui
 
+import com.docsync.jetbrains.cli.DocSyncCliInstaller
 import com.docsync.jetbrains.cli.DocSyncCliRunner
+import com.docsync.jetbrains.spring.SpringEndpointLineMarkerProvider
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.progress.ProgressIndicator
@@ -36,6 +38,16 @@ class DocSyncToolWindowFactory : ToolWindowFactory {
         val checkDiffBtn = JButton("🔀 增量检测 (git diff origin/main)").apply {
             addActionListener { runCheckTask(project, "origin/main") }
         }
+        val installCliBtn = JButton("⬇ 安装/更新 CLI").apply {
+            addActionListener {
+                DocSyncCliInstaller.installInBackground(
+                    project = project,
+                    onSuccess = { res ->
+                        appendOutput(project, "[CLI INSTALLED] DocSync ${res.version} -> ${res.executablePath}\n")
+                    }
+                )
+            }
+        }
         val settingsBtn = JButton("⚙ 设置").apply {
             addActionListener {
                 ShowSettingsUtil.getInstance().showSettingsDialog(project, "DocSync")
@@ -48,6 +60,7 @@ class DocSyncToolWindowFactory : ToolWindowFactory {
         val toolbar = JPanel(FlowLayout(FlowLayout.LEFT, 8, 4)).apply {
             add(checkAllBtn)
             add(checkDiffBtn)
+            add(installCliBtn)
             add(settingsBtn)
             add(clearBtn)
         }
@@ -68,6 +81,9 @@ class DocSyncToolWindowFactory : ToolWindowFactory {
                 indicator.isIndeterminate = true
                 val res = DocSyncCliRunner.runCheck(project, gitDiffBase)
                 ApplicationManager.getApplication().invokeLater {
+                    if (DocSyncCliRunner.isNotFoundError(res)) {
+                        SpringEndpointLineMarkerProvider.notifyCliError(project, "DocSync CLI 未安装", res)
+                    }
                     val out = buildString {
                         if (res.stdout.isNotBlank()) appendLine(res.stdout)
                         if (res.stderr.isNotBlank()) appendLine(res.stderr)

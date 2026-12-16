@@ -1,15 +1,21 @@
 package com.docsync.jetbrains.spring
 
 import com.docsync.jetbrains.DocSyncIcons
+import com.docsync.jetbrains.cli.CliResult
+import com.docsync.jetbrains.cli.DocSyncCliInstaller
 import com.docsync.jetbrains.cli.DocSyncCliRunner
+import com.docsync.jetbrains.settings.DocSyncSettings
+import com.docsync.jetbrains.settings.ResolvedTarget
 import com.docsync.jetbrains.ui.DocSyncToolWindowFactory
 import com.docsync.jetbrains.ui.PatchPreviewDialog
 import com.intellij.codeInsight.daemon.LineMarkerInfo
 import com.intellij.codeInsight.daemon.LineMarkerProvider
+import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.editor.markup.GutterIconRenderer
+import com.intellij.openapi.module.ModuleUtilCore
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressManager
@@ -38,27 +44,54 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
             element.textRange,
             DocSyncIcons.Logo,
             { "DocSync: ${endpoint.key} (点击检测漂移或同步到 Apifox)" },
-            { mouseEvent, elt -> showActionPopup(mouseEvent, elt.project, endpoint) },
+            { mouseEvent, elt ->
+                val target = resolveElementTarget(elt)
+                showActionPopup(mouseEvent, elt.project, endpoint, target)
+            },
             GutterIconRenderer.Alignment.LEFT,
             { "DocSync ${endpoint.key}" }
         )
     }
 
-    private fun showActionPopup(e: MouseEvent, project: Project, endpoint: SpringEndpoint) {
+    private fun resolveElementTarget(elt: PsiElement): ResolvedTarget {
+        val project = elt.project
+        val moduleName = ModuleUtilCore.findModuleForPsiElement(elt)?.name
+        val filePath = elt.containingFile?.virtualFile?.path
+        val basePath = project.basePath?.replace('\\', '/')?.trimEnd('/')
+        val relPath = if (!filePath.isNullOrBlank() && !basePath.isNullOrBlank()) {
+            val normFile = filePath.replace('\\', '/')
+            if (normFile.startsWith("$basePath/", ignoreCase = true)) {
+                normFile.substring(basePath.length + 1)
+            } else {
+                normFile
+            }
+        } else {
+            filePath
+        }
+        return DocSyncSettings.getInstance(project).resolveTarget(moduleName, relPath)
+    }
+
+    private fun showActionPopup(
+        e: MouseEvent,
+        project: Project,
+        endpoint: SpringEndpoint,
+        target: ResolvedTarget
+    ) {
         val actions = listOf(
             EndpointAction.SYNC_APIFOX,
             EndpointAction.PREVIEW_PATCH,
             EndpointAction.CHECK_DRIFT,
             EndpointAction.OPEN_SETTINGS
         )
-        val step = object : BaseListPopupStep<EndpointAction>("DocSync · ${endpoint.key}", actions) {
+        val titleSuffix = target.matchedRule?.let { " [$it]" }.orEmpty()
+        val step = object : BaseListPopupStep<EndpointAction>("DocSync · ${endpoint.key}$titleSuffix", actions) {
             override fun getTextFor(value: EndpointAction): String = value.label
             override fun onChosen(selectedValue: EndpointAction, finalChoice: Boolean): PopupStep<*>? {
                 return doFinalStep {
                     when (selectedValue) {
-                        EndpointAction.SYNC_APIFOX -> syncSingleEndpointToApifox(project, endpoint)
-                        EndpointAction.PREVIEW_PATCH -> previewSingleEndpointPatch(project, endpoint)
-                        EndpointAction.CHECK_DRIFT -> checkProjectDrift(project, endpoint)
+                        EndpointAction.SYNC_APIFOX -> syncSingleEndpointToApifox(project, endpoint, target)
+                        EndpointAction.PREVIEW_PATCH -> previewSingleEndpointPatch(project, endpoint, target)
+                        EndpointAction.CHECK_DRIFT -> checkProjectDrift(project, endpoint, target)
                         EndpointAction.OPEN_SETTINGS ->
                             ShowSettingsUtil.getInstance().showSettingsDialog(project, "DocSync")
                     }
@@ -69,37 +102,47 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
     }
 
     companion object {
-        fun syncSingleEndpointToApifox(project: Project, endpoint: SpringEndpoint) {
+        fun syncSingleEndpointToApifox(
+            project: Project,
+            endpoint: SpringEndpoint,
+            target: ResolvedTarget? = null
+        ) {
+            val ruleTag = target?.matchedRule?.let { "（模块映射: $it）" }.orEmpty()
             ProgressManager.getInstance().run(object : Task.Backgroundable(
                 project,
-                "DocSync: 正在同步 ${endpoint.key} 到 Apifox...",
+                "DocSync: 正在同步 ${endpoint.key} 到 Apifox$ruleTag...",
                 true
             ) {
                 override fun run(indicator: ProgressIndicator) {
                     indicator.isIndeterminate = true
-                    indicator.text = "正在扫描源码并增量同步 ${endpoint.key}..."
+                    indicator.text = "正在扫描源码并增量同步 ${endpoint.key}$ruleTag..."
                     val res = DocSyncCliRunner.runPatch(
                         project = project,
                         endpointFilter = endpoint.key,
                         syncApifox = true,
-                        dryRun = false
+                        dryRun = false,
+                        target = target
                     )
                     ApplicationManager.getApplication().invokeLater {
                         if (res.exitCode == 0) {
-                            val detail = res.stderr.ifBlank { "已安全增量同步 ${endpoint.key}（含字段说明与共享数据模型）到 Apifox。" }
+                            val detail = res.stderr.ifBlank { "已安全增量同步 ${endpoint.key}$ruleTag（含字段说明与共享数据模型）到 Apifox。" }
                             notify(project, "DocSync 同步成功", detail, NotificationType.INFORMATION)
-                            DocSyncToolWindowFactory.appendOutput(project, "[SYNC OK] ${endpoint.key}\n$detail\n")
+                            DocSyncToolWindowFactory.appendOutput(project, "[SYNC OK] ${endpoint.key}$ruleTag\n$detail\n")
                         } else {
-                            val err = res.stderr.ifBlank { res.stdout }.ifBlank { "未知错误，请检查 Settings → Tools → DocSync 配置" }
-                            notify(project, "DocSync 同步失败", err, NotificationType.ERROR)
-                            DocSyncToolWindowFactory.appendOutput(project, "[SYNC FAILED] ${endpoint.key}\n$err\n")
+                            notifyCliError(project, "DocSync 同步失败", res)
+                            val err = res.stderr.ifBlank { res.stdout }
+                            DocSyncToolWindowFactory.appendOutput(project, "[SYNC FAILED] ${endpoint.key}$ruleTag\n$err\n")
                         }
                     }
                 }
             })
         }
 
-        private fun previewSingleEndpointPatch(project: Project, endpoint: SpringEndpoint) {
+        private fun previewSingleEndpointPatch(
+            project: Project,
+            endpoint: SpringEndpoint,
+            target: ResolvedTarget
+        ) {
             ProgressManager.getInstance().run(object : Task.Backgroundable(
                 project,
                 "DocSync: 正在生成 ${endpoint.key} OpenAPI 补丁...",
@@ -110,21 +153,25 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
                     val res = DocSyncCliRunner.runPatch(
                         project = project,
                         endpointFilter = endpoint.key,
-                        syncApifox = false
+                        syncApifox = false,
+                        target = target
                     )
                     ApplicationManager.getApplication().invokeLater {
                         if (res.exitCode == 0) {
-                            PatchPreviewDialog(project, endpoint, res.stdout).show()
+                            PatchPreviewDialog(project, endpoint, res.stdout, target).show()
                         } else {
-                            val err = res.stderr.ifBlank { res.stdout }
-                            notify(project, "DocSync 生成补丁失败", err, NotificationType.ERROR)
+                            notifyCliError(project, "DocSync 生成补丁失败", res)
                         }
                     }
                 }
             })
         }
 
-        private fun checkProjectDrift(project: Project, endpoint: SpringEndpoint) {
+        private fun checkProjectDrift(
+            project: Project,
+            endpoint: SpringEndpoint,
+            target: ResolvedTarget
+        ) {
             ProgressManager.getInstance().run(object : Task.Backgroundable(
                 project,
                 "DocSync: 正在检测 ${endpoint.key} 漂移...",
@@ -132,10 +179,14 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
             ) {
                 override fun run(indicator: ProgressIndicator) {
                     indicator.isIndeterminate = true
-                    val res = DocSyncCliRunner.runCheck(project)
+                    val res = DocSyncCliRunner.runCheck(project, target = target)
                     ApplicationManager.getApplication().invokeLater {
+                        if (DocSyncCliRunner.isNotFoundError(res)) {
+                            notifyCliError(project, "DocSync CLI 未安装", res)
+                        }
                         val content = buildString {
-                            appendLine("=== DocSync Check (${endpoint.key}) ===")
+                            val ruleTag = target.matchedRule?.let { " [$it]" }.orEmpty()
+                            appendLine("=== DocSync Check (${endpoint.key}$ruleTag) ===")
                             if (res.stdout.isNotBlank()) appendLine(res.stdout)
                             if (res.stderr.isNotBlank()) appendLine(res.stderr)
                         }
@@ -143,6 +194,20 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
                     }
                 }
             })
+        }
+
+        fun notifyCliError(project: Project, title: String, res: CliResult) {
+            val err = res.stderr.ifBlank { res.stdout }.ifBlank { "未知错误，请检查 Settings → Tools → DocSync 配置" }
+            val notif = NotificationGroupManager.getInstance()
+                .getNotificationGroup("DocSync Notifications")
+                .createNotification(title, err, NotificationType.ERROR)
+            if (DocSyncCliRunner.isNotFoundError(res)) {
+                notif.addAction(NotificationAction.createSimple("立即一键安装 DocSync CLI") {
+                    notif.expire()
+                    DocSyncCliInstaller.installInBackground(project)
+                })
+            }
+            notif.notify(project)
         }
 
         private fun notify(project: Project, title: String, content: String, type: NotificationType) {
