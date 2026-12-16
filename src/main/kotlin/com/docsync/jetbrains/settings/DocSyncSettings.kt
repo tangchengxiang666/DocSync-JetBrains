@@ -89,7 +89,7 @@ class DocSyncSettings(private val project: Project) : PersistentStateComponent<D
             null
         }
 
-        // 2. Longest path prefix match (e.g. "services/eldercare-social" or "eldercare-social")
+        // 2. Longest path prefix match (e.g. "services/order-service" or "order-service")
         if (matched == null && normPath.isNotEmpty()) {
             matched = validRules
                 .map { rule ->
