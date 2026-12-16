@@ -515,8 +515,17 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                             project,
                             "[BATCH SYNC OK] (${endpointKeys.size} endpoints)\n$detail\n"
                         )
-                        // Re-scan to refresh drift status automatically
-                        runScan(gitDiffBase = null)
+                        // Fast local status update instead of blocking on a full re-scan
+                        val syncedSet = endpointKeys.toSet()
+                        for (row in allRows) {
+                            if (row.drift.key in syncedSet) {
+                                row.synced = true
+                                row.selected = false
+                            }
+                        }
+                        endpointTableModel.fireTableDataChanged()
+                        updateSelectionButtons()
+                        summaryLabel.text = "✓ 已同步 ${endpointKeys.size} 个接口到 Apifox（可点击「全量扫描」随时刷新）"
                     } else {
                         SpringEndpointLineMarkerProvider.notifyCliError(project, "DocSync 批量同步失败", res)
                         val err = res.stderr.ifBlank { res.stdout }
@@ -560,7 +569,8 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
 
     private data class EndpointRow(
         val drift: EndpointDrift,
-        var selected: Boolean
+        var selected: Boolean,
+        var synced: Boolean = false
     )
 
     private inner class EndpointTableModel : AbstractTableModel() {
@@ -583,10 +593,10 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             val row = visibleRows[rowIndex]
             return when (columnIndex) {
                 0 -> row.selected && !row.drift.isZombie
-                1 -> row.drift.severity
+                1 -> if (row.synced) "SYNCED" else row.drift.severity
                 2 -> row.drift.method
                 3 -> row.drift.path
-                4 -> "${row.drift.items.size} 项"
+                4 -> if (row.synced) "已同步" else "${row.drift.items.size} 项"
                 else -> ""
             }
         }
@@ -617,6 +627,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                 foreground = when (value?.toString()?.uppercase()) {
                     "BREAKING" -> JBColor(Color(0xC62828), Color(0xFF6B68))
                     "WARNING" -> JBColor(Color(0xB26A00), Color(0xFFC66D))
+                    "SYNCED" -> JBColor(Color(0x2E7D32), Color(0x6AAB73))
                     "ZOMBIE" -> JBColor.GRAY
                     else -> table?.foreground ?: JBColor.foreground()
                 }

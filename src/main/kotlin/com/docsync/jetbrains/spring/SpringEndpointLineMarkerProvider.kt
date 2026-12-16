@@ -46,7 +46,8 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
             { "DocSync: ${endpoint.key} (点击检测漂移或同步到 Apifox)" },
             { mouseEvent, elt ->
                 val target = resolveElementTarget(elt)
-                showActionPopup(mouseEvent, elt.project, endpoint, target)
+                val controllerFile = elt.containingFile?.virtualFile?.path
+                showActionPopup(mouseEvent, elt.project, endpoint, target, controllerFile)
             },
             GutterIconRenderer.Alignment.LEFT,
             { "DocSync ${endpoint.key}" }
@@ -75,7 +76,8 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
         e: MouseEvent,
         project: Project,
         endpoint: SpringEndpoint,
-        target: ResolvedTarget
+        target: ResolvedTarget,
+        controllerFile: String?
     ) {
         val actions = listOf(
             EndpointAction.SYNC_APIFOX,
@@ -89,9 +91,9 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
             override fun onChosen(selectedValue: EndpointAction, finalChoice: Boolean): PopupStep<*>? {
                 return doFinalStep {
                     when (selectedValue) {
-                        EndpointAction.SYNC_APIFOX -> syncSingleEndpointToApifox(project, endpoint, target)
-                        EndpointAction.PREVIEW_PATCH -> previewSingleEndpointPatch(project, endpoint, target)
-                        EndpointAction.CHECK_DRIFT -> checkProjectDrift(project, endpoint, target)
+                        EndpointAction.SYNC_APIFOX -> syncSingleEndpointToApifox(project, endpoint, target, controllerFile)
+                        EndpointAction.PREVIEW_PATCH -> previewSingleEndpointPatch(project, endpoint, target, controllerFile)
+                        EndpointAction.CHECK_DRIFT -> checkProjectDrift(project, endpoint, target, controllerFile)
                         EndpointAction.OPEN_SETTINGS ->
                             ShowSettingsUtil.getInstance().showSettingsDialog(project, "DocSync")
                     }
@@ -105,7 +107,8 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
         fun syncSingleEndpointToApifox(
             project: Project,
             endpoint: SpringEndpoint,
-            target: ResolvedTarget? = null
+            target: ResolvedTarget? = null,
+            controllerFile: String? = null
         ) {
             val ruleTag = target?.matchedRule?.let { "（模块映射: $it）" }.orEmpty()
             ProgressManager.getInstance().run(object : Task.Backgroundable(
@@ -121,7 +124,8 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
                         endpointFilter = endpoint.key,
                         syncApifox = true,
                         dryRun = false,
-                        target = target
+                        target = target,
+                        fileFilter = controllerFile
                     )
                     ApplicationManager.getApplication().invokeLater {
                         if (res.exitCode == 0) {
@@ -141,7 +145,8 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
         private fun previewSingleEndpointPatch(
             project: Project,
             endpoint: SpringEndpoint,
-            target: ResolvedTarget
+            target: ResolvedTarget,
+            controllerFile: String?
         ) {
             ProgressManager.getInstance().run(object : Task.Backgroundable(
                 project,
@@ -154,11 +159,19 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
                         project = project,
                         endpointFilter = endpoint.key,
                         syncApifox = false,
-                        target = target
+                        target = target,
+                        fileFilter = controllerFile
                     )
                     ApplicationManager.getApplication().invokeLater {
                         if (res.exitCode == 0) {
-                            PatchPreviewDialog(project, endpoint, res.stdout, target).show()
+                            PatchPreviewDialog(
+                                project = project,
+                                titleLabel = endpoint.key + (target.matchedRule?.let { " [$it]" }.orEmpty()),
+                                patchJson = res.stdout,
+                                onConfirmSync = {
+                                    syncSingleEndpointToApifox(project, endpoint, target, controllerFile)
+                                }
+                            ).show()
                         } else {
                             notifyCliError(project, "DocSync 生成补丁失败", res)
                         }
@@ -170,7 +183,8 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
         private fun checkProjectDrift(
             project: Project,
             endpoint: SpringEndpoint,
-            target: ResolvedTarget
+            target: ResolvedTarget,
+            controllerFile: String?
         ) {
             ProgressManager.getInstance().run(object : Task.Backgroundable(
                 project,
@@ -179,7 +193,7 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
             ) {
                 override fun run(indicator: ProgressIndicator) {
                     indicator.isIndeterminate = true
-                    val res = DocSyncCliRunner.runCheck(project, target = target)
+                    val res = DocSyncCliRunner.runCheck(project, target = target, fileFilter = controllerFile)
                     ApplicationManager.getApplication().invokeLater {
                         if (DocSyncCliRunner.isNotFoundError(res)) {
                             notifyCliError(project, "DocSync CLI 未安装", res)
