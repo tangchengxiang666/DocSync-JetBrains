@@ -69,9 +69,36 @@ object DocSyncCliRunner {
         return exec(project, s.cliPath, args, env)
     }
 
+    fun runCheckJson(
+        project: Project,
+        gitDiffBase: String? = null,
+        target: ResolvedTarget? = null
+    ): CliResult {
+        val svc = DocSyncSettings.getInstance(project)
+        val s = svc.state
+        val args = mutableListOf("check", "--format", "json", "--fail-on", "none")
+        appendCommonFlags(args, s, target, syncApifox = false)
+        if (!gitDiffBase.isNullOrBlank()) {
+            args.addAll(listOf("--git-diff", gitDiffBase.trim()))
+        }
+        val env = buildEnv(svc)
+        return exec(project, s.cliPath, args, env)
+    }
+
     fun runPatch(
         project: Project,
         endpointFilter: String? = null,
+        syncApifox: Boolean = false,
+        dryRun: Boolean = false,
+        target: ResolvedTarget? = null
+    ): CliResult {
+        val filters = if (endpointFilter.isNullOrBlank()) emptyList() else listOf(endpointFilter)
+        return runPatchMultiple(project, filters, syncApifox, dryRun, target)
+    }
+
+    fun runPatchMultiple(
+        project: Project,
+        endpointFilters: List<String>,
         syncApifox: Boolean = false,
         dryRun: Boolean = false,
         target: ResolvedTarget? = null
@@ -80,8 +107,10 @@ object DocSyncCliRunner {
         val s = svc.state
         val args = mutableListOf("patch", "--format", "json")
         appendCommonFlags(args, s, target, syncApifox = syncApifox)
-        if (!endpointFilter.isNullOrBlank()) {
-            args.addAll(listOf("--endpoints", endpointFilter))
+        for (ep in endpointFilters) {
+            if (ep.isNotBlank()) {
+                args.addAll(listOf("--endpoints", ep.trim()))
+            }
         }
         if (syncApifox) {
             args.add("--sync-apifox")

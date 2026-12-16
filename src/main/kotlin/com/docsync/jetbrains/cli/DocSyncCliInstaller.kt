@@ -25,10 +25,12 @@ object DocSyncCliInstaller {
     private const val REPO = "tangchengxiang666/DocSync"
     private const val LATEST_API = "https://api.github.com/repos/$REPO/releases/latest"
     private val TAG_REGEX = Regex("\"tag_name\"\\s*:\\s*\"([^\"]+)\"")
+    private val SEMVER_REGEX = Regex("v?(\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?)")
 
     data class InstallResult(
         val executablePath: String,
-        val version: String
+        val version: String,
+        val alreadyUpToDate: Boolean = false
     )
 
     fun installInBackground(
@@ -38,22 +40,30 @@ object DocSyncCliInstaller {
     ) {
         ProgressManager.getInstance().run(object : Task.Backgroundable(
             project,
-            "DocSync: 正在下载并安装 DocSync CLI...",
+            "DocSync: 正在检查并安装/更新 DocSync CLI...",
             true
         ) {
             override fun run(indicator: ProgressIndicator) {
                 try {
-                    val result = installSync(indicator)
+                    val result = installSync(project, indicator)
                     val settings = DocSyncSettings.getInstance(project)
-                    settings.state.cliPath = result.executablePath
+                    if (!result.alreadyUpToDate || settings.state.cliPath.isBlank()) {
+                        settings.state.cliPath = result.executablePath
+                    }
                     ApplicationManager.getApplication().invokeLater {
+                        val title = if (result.alreadyUpToDate) {
+                            "DocSync CLI 已是最新版本 (${result.version})"
+                        } else {
+                            "DocSync CLI 安装/更新成功 (${result.version})"
+                        }
+                        val body = if (result.alreadyUpToDate) {
+                            "当前已安装最新版本，已跳过下载。\n路径：${result.executablePath}"
+                        } else {
+                            "已自动安装到：${result.executablePath}"
+                        }
                         NotificationGroupManager.getInstance()
                             .getNotificationGroup("DocSync Notifications")
-                            .createNotification(
-                                "DocSync CLI 安装成功 (${result.version})",
-                                "已自动安装到：${result.executablePath}",
-                                NotificationType.INFORMATION
-                            )
+                            .createNotification(title, body, NotificationType.INFORMATION)
                             .notify(project)
                         onSuccess(result)
                     }
@@ -75,16 +85,34 @@ object DocSyncCliInstaller {
         })
     }
 
-    fun installSync(indicator: ProgressIndicator): InstallResult {
+    fun installSync(project: Project, indicator: ProgressIndicator): InstallResult {
         indicator.isIndeterminate = true
         indicator.text = "正在查询 DocSync 最新版本..."
-        val tag = fetchLatestTag()
+        val latestTag = fetchLatestTag()
+        indicator.checkCanceled()
+
+        // Check if current installed CLI is already on the latest version
+        indicator.text = "正在检查本机已安装的 DocSync CLI 版本..."
+        val configuredPath = DocSyncSettings.getInstance(project).state.cliPath
+        val resolvedExe = DocSyncCliRunner.resolveExecutable(configuredPath)
+        val verRes = DocSyncCliRunner.checkVersion(project, resolvedExe)
+        if (verRes.exitCode == 0) {
+            val installedVer = extractNormalizedVersion(verRes.stdout + " " + verRes.stderr)
+            val latestVer = extractNormalizedVersion(latestTag)
+            if (installedVer != null && latestVer != null && installedVer.equals(latestVer, ignoreCase = true)) {
+                return InstallResult(
+                    executablePath = resolvedExe,
+                    version = latestTag,
+                    alreadyUpToDate = true
+                )
+            }
+        }
         indicator.checkCanceled()
 
         val (goOs, ext, binName) = detectOs()
         val goArch = detectArch()
-        val assetName = "docsync_${tag}_${goOs}_${goArch}.$ext"
-        val downloadUrl = "https://github.com/$REPO/releases/download/$tag/$assetName"
+        val assetName = "docsync_${latestTag}_${goOs}_${goArch}.$ext"
+        val downloadUrl = "https://github.com/$REPO/releases/download/$latestTag/$assetName"
 
         val tempArchive = Files.createTempFile("docsync-cli-", ".$ext").toFile()
         try {
@@ -124,10 +152,15 @@ object DocSyncCliInstaller {
             if (goOs != "windows") {
                 finalFile.setExecutable(true, false)
             }
-            return InstallResult(finalFile.absolutePath, tag)
+            return InstallResult(finalFile.absolutePath, latestTag, alreadyUpToDate = false)
         } finally {
             tempArchive.delete()
         }
+    }
+
+    private fun extractNormalizedVersion(text: String): String? {
+        val m = SEMVER_REGEX.find(text) ?: return null
+        return m.groupValues[1].trim()
     }
 
     private fun fetchLatestTag(): String {
@@ -196,7 +229,7 @@ object DocSyncCliInstaller {
         conn.instanceFollowRedirects = false
         conn.connectTimeout = 15_000
         conn.readTimeout = 60_000
-        conn.setRequestProperty("User-Agent", "DocSync-JetBrains/0.2.0")
+        conn.setRequestProperty("User-Agent", "DocSync-JetBrains/0.3.0")
         conn.setRequestProperty("Accept", accept)
         return conn
     }

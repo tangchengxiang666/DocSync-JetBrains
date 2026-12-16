@@ -20,14 +20,27 @@ import javax.swing.JPanel
 
 class PatchPreviewDialog(
     private val project: Project,
-    private val endpoint: SpringEndpoint,
+    private val titleLabel: String,
     private val patchJson: String,
-    private val target: ResolvedTarget? = null
+    private val onConfirmSync: () -> Unit
 ) : DialogWrapper(project) {
 
+    constructor(
+        project: Project,
+        endpoint: SpringEndpoint,
+        patchJson: String,
+        target: ResolvedTarget? = null
+    ) : this(
+        project = project,
+        titleLabel = endpoint.key + (target?.matchedRule?.let { " [$it]" }.orEmpty()),
+        patchJson = patchJson,
+        onConfirmSync = {
+            SpringEndpointLineMarkerProvider.syncSingleEndpointToApifox(project, endpoint, target)
+        }
+    )
+
     init {
-        val ruleTag = target?.matchedRule?.let { " [$it]" }.orEmpty()
-        title = "DocSync OpenAPI 3.0.3 补丁预览 — ${endpoint.key}$ruleTag"
+        title = "DocSync OpenAPI 3.0.3 补丁预览 — $titleLabel"
         setOKButtonText("同步到 Apifox")
         setCancelButtonText("关闭")
         init()
@@ -39,7 +52,7 @@ class PatchPreviewDialog(
             font = Font(Font.MONOSPACED, Font.PLAIN, 13)
         }
         return JPanel(BorderLayout()).apply {
-            preferredSize = Dimension(760, 520)
+            preferredSize = Dimension(780, 540)
             add(JBScrollPane(textArea), BorderLayout.CENTER)
         }
     }
@@ -55,6 +68,6 @@ class PatchPreviewDialog(
 
     override fun doOKAction() {
         super.doOKAction()
-        SpringEndpointLineMarkerProvider.syncSingleEndpointToApifox(project, endpoint, target)
+        onConfirmSync()
     }
 }

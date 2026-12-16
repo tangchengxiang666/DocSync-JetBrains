@@ -2,97 +2,81 @@ package com.docsync.jetbrains.ui
 
 import com.docsync.jetbrains.cli.DocSyncCliInstaller
 import com.docsync.jetbrains.cli.DocSyncCliRunner
+import com.docsync.jetbrains.cli.DriftReport
+import com.docsync.jetbrains.cli.DriftReportParser
+import com.docsync.jetbrains.cli.EndpointDrift
+import com.docsync.jetbrains.settings.DocSyncSettings
+import com.docsync.jetbrains.settings.ResolvedTarget
 import com.docsync.jetbrains.spring.SpringEndpointLineMarkerProvider
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.ComboBox
+import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.ui.JBColor
+import com.intellij.ui.JBSplitter
+import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextArea
+import com.intellij.ui.components.JBTextField
 import com.intellij.ui.content.ContentFactory
+import com.intellij.ui.table.JBTable
 import java.awt.BorderLayout
+import java.awt.Color
+import java.awt.Component
 import java.awt.FlowLayout
 import java.awt.Font
 import java.util.concurrent.ConcurrentHashMap
+import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JPanel
+import javax.swing.JTable
+import javax.swing.ListSelectionModel
+import javax.swing.event.DocumentEvent
+import javax.swing.event.DocumentListener
+import javax.swing.table.AbstractTableModel
+import javax.swing.table.DefaultTableCellRenderer
+import javax.swing.table.DefaultTableModel
 
 class DocSyncToolWindowFactory : ToolWindowFactory {
 
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
-        val outputArea = JBTextArea().apply {
+        val logArea = JBTextArea().apply {
             isEditable = false
             font = Font(Font.MONOSPACED, Font.PLAIN, 13)
-            text = "点击上方按钮扫描全项目漂移，或在 Spring Boot Controller 接口行号左侧点击 DocSync 图标进行单接口同步。\n"
+            text = "点击「全量扫描」或「增量扫描」查看可视化接口比对清单，或在 Controller 方法行号旁点击 DocSync 图标进行单接口同步。\n"
         }
-        outputAreas[project] = outputArea
+        outputAreas[project] = logArea
 
-        val checkAllBtn = JButton("🔍 全量检测 (docsync check)").apply {
-            addActionListener { runCheckTask(project, null) }
-        }
-        val checkDiffBtn = JButton("🔀 增量检测 (git diff origin/main)").apply {
-            addActionListener { runCheckTask(project, "origin/main") }
-        }
-        val installCliBtn = JButton("⬇ 安装/更新 CLI").apply {
-            addActionListener {
-                DocSyncCliInstaller.installInBackground(
-                    project = project,
-                    onSuccess = { res ->
-                        appendOutput(project, "[CLI INSTALLED] DocSync ${res.version} -> ${res.executablePath}\n")
-                    }
-                )
-            }
-        }
-        val settingsBtn = JButton("⚙ 设置").apply {
-            addActionListener {
-                ShowSettingsUtil.getInstance().showSettingsDialog(project, "DocSync")
-            }
-        }
-        val clearBtn = JButton("清空").apply {
-            addActionListener { outputArea.text = "" }
-        }
+        val boardPanel = DriftBoardPanel(project)
+        val logPanel = createLogPanel(logArea)
 
-        val toolbar = JPanel(FlowLayout(FlowLayout.LEFT, 8, 4)).apply {
-            add(checkAllBtn)
-            add(checkDiffBtn)
-            add(installCliBtn)
-            add(settingsBtn)
-            add(clearBtn)
-        }
-
-        val panel = JPanel(BorderLayout()).apply {
-            add(toolbar, BorderLayout.NORTH)
-            add(JBScrollPane(outputArea), BorderLayout.CENTER)
-        }
-
-        val content = ContentFactory.getInstance().createContent(panel, "", false)
-        toolWindow.contentManager.addContent(content)
+        val cf = ContentFactory.getInstance()
+        val boardContent = cf.createContent(boardPanel, "接口比对", false)
+        val logContent = cf.createContent(logPanel, "日志输出", false)
+        toolWindow.contentManager.addContent(boardContent)
+        toolWindow.contentManager.addContent(logContent)
     }
 
-    private fun runCheckTask(project: Project, gitDiffBase: String?) {
-        val title = if (gitDiffBase == null) "DocSync: 正在全量检测 API 漂移..." else "DocSync: 正在增量检测 ($gitDiffBase)..."
-        ProgressManager.getInstance().run(object : Task.Backgroundable(project, title, true) {
-            override fun run(indicator: ProgressIndicator) {
-                indicator.isIndeterminate = true
-                val res = DocSyncCliRunner.runCheck(project, gitDiffBase)
-                ApplicationManager.getApplication().invokeLater {
-                    if (DocSyncCliRunner.isNotFoundError(res)) {
-                        SpringEndpointLineMarkerProvider.notifyCliError(project, "DocSync CLI 未安装", res)
-                    }
-                    val out = buildString {
-                        if (res.stdout.isNotBlank()) appendLine(res.stdout)
-                        if (res.stderr.isNotBlank()) appendLine(res.stderr)
-                        if (res.stdout.isBlank() && res.stderr.isBlank()) appendLine("完成（退出码：${res.exitCode}）")
-                    }
-                    showOutput(project, out)
-                }
-            }
-        })
+    private fun createLogPanel(outputArea: JBTextArea): JPanel {
+        val clearBtn = JButton("清空日志").apply {
+            addActionListener { outputArea.text = "" }
+        }
+        val topBar = JPanel(FlowLayout(FlowLayout.LEFT, 8, 4)).apply {
+            add(clearBtn)
+        }
+        return JPanel(BorderLayout()).apply {
+            add(topBar, BorderLayout.NORTH)
+            add(JBScrollPane(outputArea), BorderLayout.CENTER)
+        }
     }
 
     companion object {
@@ -102,6 +86,10 @@ class DocSyncToolWindowFactory : ToolWindowFactory {
             val tw = ToolWindowManager.getInstance(project).getToolWindow("DocSync")
             tw?.show {
                 outputAreas[project]?.text = text
+                val logContent = tw.contentManager.findContent("日志输出")
+                if (logContent != null) {
+                    tw.contentManager.setSelectedContent(logContent)
+                }
             }
         }
 
@@ -110,6 +98,555 @@ class DocSyncToolWindowFactory : ToolWindowFactory {
             tw?.show {
                 outputAreas[project]?.append("\n$text")
             }
+        }
+    }
+}
+
+private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayout()) {
+
+    private var currentReport: DriftReport? = null
+    private val allRows = mutableListOf<EndpointRow>()
+    private val visibleRows = mutableListOf<EndpointRow>()
+
+    private val summaryLabel = JBLabel("尚未扫描 — 点击「全量扫描」或「增量扫描」加载接口比对清单")
+    private val severityFilterBox = ComboBox(arrayOf("全部 (All)", "BREAKING", "WARNING", "ZOMBIE"))
+    private val moduleScopeBox = ComboBox<String>()
+    private val searchField = JBTextField(18).apply {
+        emptyText.text = "搜索接口路径或方法..."
+    }
+
+    private val syncSelectedBtn = JButton("⚡ 同步已勾选 (0)")
+    private val previewSelectedBtn = JButton("📄 预览已勾选补丁")
+
+    private val endpointTableModel = EndpointTableModel()
+    private val endpointTable = JBTable(endpointTableModel).apply {
+        setSelectionMode(ListSelectionModel.SINGLE_SELECTION)
+        rowHeight = 26
+        columnModel.getColumn(0).apply {
+            preferredWidth = 36
+            maxWidth = 42
+        }
+        columnModel.getColumn(1).apply {
+            preferredWidth = 92
+            maxWidth = 110
+            cellRenderer = SeverityCellRenderer()
+        }
+        columnModel.getColumn(2).apply {
+            preferredWidth = 72
+            maxWidth = 88
+            cellRenderer = MethodCellRenderer()
+        }
+        columnModel.getColumn(3).preferredWidth = 340
+        columnModel.getColumn(4).apply {
+            preferredWidth = 72
+            maxWidth = 90
+        }
+    }
+
+    private val detailTitleLabel = JBLabel("选择左侧任意接口查看漂移明细").apply {
+        font = font.deriveFont(Font.BOLD, 13f)
+    }
+    private val detailSyncOneBtn = JButton("⚡ 同步此接口").apply { isEnabled = false }
+    private val detailPreviewOneBtn = JButton("📄 预览补丁").apply { isEnabled = false }
+    private val detailTableModel = object : DefaultTableModel(
+        arrayOf("级别", "变更类型", "字段 / 位置", "变更说明"),
+        0
+    ) {
+        override fun isCellEditable(row: Int, column: Int): Boolean = false
+    }
+    private val detailTable = JBTable(detailTableModel).apply {
+        rowHeight = 24
+        columnModel.getColumn(0).apply {
+            preferredWidth = 88
+            maxWidth = 105
+            cellRenderer = SeverityCellRenderer()
+        }
+        columnModel.getColumn(1).apply {
+            preferredWidth = 120
+            maxWidth = 150
+        }
+        columnModel.getColumn(2).preferredWidth = 200
+        columnModel.getColumn(3).preferredWidth = 320
+    }
+
+    init {
+        refreshModuleScopeOptions()
+
+        val scanAllBtn = JButton("🔍 全量扫描").apply {
+            addActionListener { runScan(gitDiffBase = null) }
+        }
+        val scanDiffBtn = JButton("🔀 增量扫描 (git diff)").apply {
+            addActionListener { runScan(gitDiffBase = "origin/main") }
+        }
+        val selectAllBtn = JButton("☑ 全选可同步").apply {
+            addActionListener {
+                visibleRows.forEach { if (!it.drift.isZombie) it.selected = true }
+                endpointTableModel.fireTableDataChanged()
+                updateSelectionButtons()
+            }
+        }
+        val clearSelectBtn = JButton("☐ 取消全选").apply {
+            addActionListener {
+                allRows.forEach { it.selected = false }
+                endpointTableModel.fireTableDataChanged()
+                updateSelectionButtons()
+            }
+        }
+        val installCliBtn = JButton("⬇ 安装/更新 CLI").apply {
+            addActionListener {
+                DocSyncCliInstaller.installInBackground(
+                    project = project,
+                    onSuccess = { res ->
+                        val msg = if (res.alreadyUpToDate) {
+                            "[CLI UP-TO-DATE] DocSync ${res.version} (${res.executablePath})\n"
+                        } else {
+                            "[CLI INSTALLED] DocSync ${res.version} -> ${res.executablePath}\n"
+                        }
+                        DocSyncToolWindowFactory.appendOutput(project, msg)
+                    }
+                )
+            }
+        }
+        val settingsBtn = JButton("⚙ 设置").apply {
+            addActionListener {
+                ShowSettingsUtil.getInstance().showSettingsDialog(project, "DocSync")
+                refreshModuleScopeOptions()
+            }
+        }
+
+        syncSelectedBtn.isEnabled = false
+        syncSelectedBtn.addActionListener { syncSelectedEndpoints() }
+        previewSelectedBtn.isEnabled = false
+        previewSelectedBtn.addActionListener { previewSelectedEndpoints() }
+
+        detailSyncOneBtn.addActionListener {
+            val row = selectedVisibleRow() ?: return@addActionListener
+            syncEndpointsWithConfirm(listOf(row.drift.key))
+        }
+        detailPreviewOneBtn.addActionListener {
+            val row = selectedVisibleRow() ?: return@addActionListener
+            previewEndpoints(listOf(row.drift.key), row.drift.key)
+        }
+
+        severityFilterBox.addActionListener { applyFilters() }
+        searchField.document.addDocumentListener(object : DocumentListener {
+            override fun insertUpdate(e: DocumentEvent?) = applyFilters()
+            override fun removeUpdate(e: DocumentEvent?) = applyFilters()
+            override fun changedUpdate(e: DocumentEvent?) = applyFilters()
+        })
+
+        endpointTable.selectionModel.addListSelectionListener { e ->
+            if (!e.valueIsAdjusting) {
+                renderSelectedDetail()
+            }
+        }
+
+        val actionBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 4)).apply {
+            add(scanAllBtn)
+            add(scanDiffBtn)
+            add(JBLabel("模块范围:"))
+            add(moduleScopeBox)
+            add(syncSelectedBtn)
+            add(previewSelectedBtn)
+            add(installCliBtn)
+            add(settingsBtn)
+        }
+
+        val filterBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2)).apply {
+            add(JBLabel("级别:"))
+            add(severityFilterBox)
+            add(JBLabel("过滤:"))
+            add(searchField)
+            add(selectAllBtn)
+            add(clearSelectBtn)
+            add(summaryLabel)
+        }
+
+        val headerPanel = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            add(actionBar)
+            add(filterBar)
+        }
+
+        val detailHeader = JPanel(BorderLayout(8, 0)).apply {
+            add(detailTitleLabel, BorderLayout.CENTER)
+            val rightBtns = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 2)).apply {
+                add(detailPreviewOneBtn)
+                add(detailSyncOneBtn)
+            }
+            add(rightBtns, BorderLayout.EAST)
+        }
+        val detailPanel = JPanel(BorderLayout(0, 6)).apply {
+            add(detailHeader, BorderLayout.NORTH)
+            add(JBScrollPane(detailTable), BorderLayout.CENTER)
+        }
+
+        val splitter = JBSplitter(false, 0.50f).apply {
+            firstComponent = JBScrollPane(endpointTable)
+            secondComponent = detailPanel
+        }
+
+        add(headerPanel, BorderLayout.NORTH)
+        add(splitter, BorderLayout.CENTER)
+    }
+
+    private fun refreshModuleScopeOptions() {
+        val prev = moduleScopeBox.selectedItem as? String
+        moduleScopeBox.removeAllItems()
+        moduleScopeBox.addItem("默认（全局配置）")
+        val mappings = DocSyncSettings.getInstance(project).state.moduleMappings
+        for (m in mappings) {
+            if (m.moduleOrPath.isNotBlank()) {
+                moduleScopeBox.addItem(m.moduleOrPath.trim())
+            }
+        }
+        if (prev != null) {
+            for (i in 0 until moduleScopeBox.itemCount) {
+                if (moduleScopeBox.getItemAt(i) == prev) {
+                    moduleScopeBox.selectedIndex = i
+                    break
+                }
+            }
+        }
+    }
+
+    private fun resolveSelectedScopeTarget(): ResolvedTarget? {
+        if (moduleScopeBox.selectedIndex <= 0) return null
+        val selectedRule = moduleScopeBox.selectedItem as? String ?: return null
+        return DocSyncSettings.getInstance(project).resolveTarget(selectedRule, selectedRule)
+    }
+
+    private fun runScan(gitDiffBase: String?) {
+        val target = resolveSelectedScopeTarget()
+        val scopeTag = target?.matchedRule?.let { " [$it]" }.orEmpty()
+        val title = if (gitDiffBase == null) {
+            "DocSync: 正在全量扫描接口漂移$scopeTag..."
+        } else {
+            "DocSync: 正在增量扫描 ($gitDiffBase)$scopeTag..."
+        }
+
+        ProgressManager.getInstance().run(object : Task.Backgroundable(project, title, true) {
+            override fun run(indicator: ProgressIndicator) {
+                indicator.isIndeterminate = true
+                val res = DocSyncCliRunner.runCheckJson(project, gitDiffBase, target)
+                val parsed = DriftReportParser.parse(res.stdout)
+                ApplicationManager.getApplication().invokeLater {
+                    if (DocSyncCliRunner.isNotFoundError(res)) {
+                        SpringEndpointLineMarkerProvider.notifyCliError(project, "DocSync CLI 未安装", res)
+                        return@invokeLater
+                    }
+                    if (parsed == null) {
+                        val err = res.stderr.ifBlank { res.stdout }.ifBlank { "扫描失败（退出码 ${res.exitCode}）" }
+                        summaryLabel.text = "扫描失败，请查看「日志输出」或检查配置"
+                        DocSyncToolWindowFactory.showOutput(project, err)
+                        return@invokeLater
+                    }
+                    loadReport(parsed, scopeTag)
+                }
+            }
+        })
+    }
+
+    private fun loadReport(report: DriftReport, scopeTag: String) {
+        currentReport = report
+        allRows.clear()
+        for (ep in report.endpoints) {
+            // Default-select non-zombie drifted endpoints for fast sync workflow
+            allRows.add(EndpointRow(drift = ep, selected = !ep.isZombie))
+        }
+        applyFilters()
+        updateSummary(scopeTag)
+        if (visibleRows.isNotEmpty()) {
+            endpointTable.setRowSelectionInterval(0, 0)
+            renderSelectedDetail()
+        } else {
+            clearDetail()
+        }
+    }
+
+    private fun applyFilters() {
+        val sevIdx = severityFilterBox.selectedIndex
+        val sevFilter = when (sevIdx) {
+            1 -> "BREAKING"
+            2 -> "WARNING"
+            3 -> "ZOMBIE"
+            else -> null
+        }
+        val query = searchField.text.trim().lowercase()
+
+        visibleRows.clear()
+        for (row in allRows) {
+            if (sevFilter != null && !row.drift.severity.equals(sevFilter, ignoreCase = true)) {
+                continue
+            }
+            if (query.isNotEmpty() && !row.drift.key.lowercase().contains(query)) {
+                continue
+            }
+            visibleRows.add(row)
+        }
+        endpointTableModel.fireTableDataChanged()
+        updateSelectionButtons()
+        renderSelectedDetail()
+    }
+
+    private fun updateSummary(scopeTag: String = "") {
+        val r = currentReport ?: return
+        summaryLabel.text = if (r.driftedEndpoints == 0) {
+            "✓ 已扫描 ${r.checkedEndpoints} 个接口$scopeTag，全部与文档一致！"
+        } else {
+            "已扫描 ${r.checkedEndpoints} 个接口$scopeTag · 漂移 ${r.driftedEndpoints} 个（Breaking: ${r.breakingCount} | Warning: ${r.warningCount} | Zombie: ${r.zombieCount}）"
+        }
+    }
+
+    private fun updateSelectionButtons() {
+        val count = allRows.count { it.selected && !it.drift.isZombie }
+        syncSelectedBtn.text = "⚡ 同步已勾选 ($count)"
+        syncSelectedBtn.isEnabled = count > 0
+        previewSelectedBtn.isEnabled = count > 0
+    }
+
+    private fun selectedVisibleRow(): EndpointRow? {
+        val idx = endpointTable.selectedRow
+        if (idx < 0 || idx >= visibleRows.size) return null
+        return visibleRows[idx]
+    }
+
+    private fun renderSelectedDetail() {
+        val row = selectedVisibleRow()
+        if (row == null) {
+            clearDetail()
+            return
+        }
+        val ep = row.drift
+        detailTitleLabel.text = "${ep.method} ${ep.path}  [${ep.severity}]  (${ep.items.size} 处差异)"
+        detailSyncOneBtn.isEnabled = !ep.isZombie
+        detailPreviewOneBtn.isEnabled = !ep.isZombie
+
+        detailTableModel.rowCount = 0
+        for (item in ep.items) {
+            val typeInfo = if (item.oldType.isNotBlank() || item.newType.isNotBlank()) {
+                " (${item.oldType} -> ${item.newType})"
+            } else {
+                ""
+            }
+            detailTableModel.addRow(
+                arrayOf(
+                    item.severity,
+                    item.changeType,
+                    item.path.ifBlank { "-" },
+                    item.message + typeInfo
+                )
+            )
+        }
+    }
+
+    private fun clearDetail() {
+        detailTitleLabel.text = "选择左侧任意接口查看漂移明细"
+        detailSyncOneBtn.isEnabled = false
+        detailPreviewOneBtn.isEnabled = false
+        detailTableModel.rowCount = 0
+    }
+
+    private fun syncSelectedEndpoints() {
+        val keys = allRows.filter { it.selected && !it.drift.isZombie }.map { it.drift.key }
+        if (keys.isEmpty()) return
+        syncEndpointsWithConfirm(keys)
+    }
+
+    private fun previewSelectedEndpoints() {
+        val keys = allRows.filter { it.selected && !it.drift.isZombie }.map { it.drift.key }
+        if (keys.isEmpty()) return
+        previewEndpoints(keys, "已勾选 ${keys.size} 个接口")
+    }
+
+    private fun syncEndpointsWithConfirm(endpointKeys: List<String>) {
+        val target = resolveSelectedScopeTarget()
+        val s = DocSyncSettings.getInstance(project).state
+        val modId = target?.apifoxModuleId?.ifBlank { null } ?: s.apifoxModuleId
+        val folderId = target?.apifoxTargetFolderId?.ifBlank { null } ?: s.apifoxTargetFolderId
+
+        val previewList = endpointKeys.take(8).joinToString("\n") { "  • $it" } +
+            if (endpointKeys.size > 8) "\n  ... 等共 ${endpointKeys.size} 个接口" else ""
+
+        val targetInfo = buildString {
+            appendLine("确认将以下 ${endpointKeys.size} 个接口安全增量同步到 Apifox？")
+            appendLine()
+            appendLine(previewList)
+            appendLine()
+            if (s.apifoxProjectId.isNotBlank()) appendLine("Apifox 项目 ID：${s.apifoxProjectId}")
+            if (modId.isNotBlank()) appendLine("Apifox 模块 ID：$modId")
+            if (folderId.isNotBlank()) appendLine("Apifox 目录 ID：$folderId")
+            appendLine("（仅增量更新选中接口，不会覆盖 Apifox 中未改动的接口）")
+        }
+
+        val choice = Messages.showYesNoDialog(
+            project,
+            targetInfo,
+            "确认增量同步到 Apifox",
+            "确认同步",
+            "取消",
+            Messages.getQuestionIcon()
+        )
+        if (choice != Messages.YES) return
+
+        ProgressManager.getInstance().run(object : Task.Backgroundable(
+            project,
+            "DocSync: 正在同步 ${endpointKeys.size} 个接口到 Apifox...",
+            true
+        ) {
+            override fun run(indicator: ProgressIndicator) {
+                indicator.isIndeterminate = true
+                indicator.text = "正在生成补丁并增量同步 ${endpointKeys.size} 个接口..."
+                val res = DocSyncCliRunner.runPatchMultiple(
+                    project = project,
+                    endpointFilters = endpointKeys,
+                    syncApifox = true,
+                    dryRun = false,
+                    target = target
+                )
+                ApplicationManager.getApplication().invokeLater {
+                    if (res.exitCode == 0) {
+                        val detail = res.stderr.ifBlank { "已成功同步 ${endpointKeys.size} 个接口到 Apifox。" }
+                        NotificationGroupManager.getInstance()
+                            .getNotificationGroup("DocSync Notifications")
+                            .createNotification("DocSync 批量同步成功", detail, NotificationType.INFORMATION)
+                            .notify(project)
+                        DocSyncToolWindowFactory.appendOutput(
+                            project,
+                            "[BATCH SYNC OK] (${endpointKeys.size} endpoints)\n$detail\n"
+                        )
+                        // Re-scan to refresh drift status automatically
+                        runScan(gitDiffBase = null)
+                    } else {
+                        SpringEndpointLineMarkerProvider.notifyCliError(project, "DocSync 批量同步失败", res)
+                        val err = res.stderr.ifBlank { res.stdout }
+                        DocSyncToolWindowFactory.appendOutput(project, "[BATCH SYNC FAILED]\n$err\n")
+                    }
+                }
+            }
+        })
+    }
+
+    private fun previewEndpoints(endpointKeys: List<String>, titleLabel: String) {
+        val target = resolveSelectedScopeTarget()
+        ProgressManager.getInstance().run(object : Task.Backgroundable(
+            project,
+            "DocSync: 正在生成 $titleLabel OpenAPI 补丁...",
+            true
+        ) {
+            override fun run(indicator: ProgressIndicator) {
+                indicator.isIndeterminate = true
+                val res = DocSyncCliRunner.runPatchMultiple(
+                    project = project,
+                    endpointFilters = endpointKeys,
+                    syncApifox = false,
+                    target = target
+                )
+                ApplicationManager.getApplication().invokeLater {
+                    if (res.exitCode == 0) {
+                        PatchPreviewDialog(
+                            project = project,
+                            titleLabel = titleLabel,
+                            patchJson = res.stdout,
+                            onConfirmSync = { syncEndpointsWithConfirm(endpointKeys) }
+                        ).show()
+                    } else {
+                        SpringEndpointLineMarkerProvider.notifyCliError(project, "DocSync 生成补丁失败", res)
+                    }
+                }
+            }
+        })
+    }
+
+    private data class EndpointRow(
+        val drift: EndpointDrift,
+        var selected: Boolean
+    )
+
+    private inner class EndpointTableModel : AbstractTableModel() {
+        private val cols = arrayOf("选", "级别", "Method", "接口路径", "差异数")
+
+        override fun getRowCount(): Int = visibleRows.size
+        override fun getColumnCount(): Int = cols.size
+        override fun getColumnName(column: Int): String = cols[column]
+
+        override fun getColumnClass(columnIndex: Int): Class<*> =
+            if (columnIndex == 0) java.lang.Boolean::class.java else String::class.java
+
+        override fun isCellEditable(rowIndex: Int, columnIndex: Int): Boolean {
+            if (columnIndex != 0) return false
+            val row = visibleRows.getOrNull(rowIndex) ?: return false
+            return !row.drift.isZombie
+        }
+
+        override fun getValueAt(rowIndex: Int, columnIndex: Int): Any {
+            val row = visibleRows[rowIndex]
+            return when (columnIndex) {
+                0 -> row.selected && !row.drift.isZombie
+                1 -> row.drift.severity
+                2 -> row.drift.method
+                3 -> row.drift.path
+                4 -> "${row.drift.items.size} 项"
+                else -> ""
+            }
+        }
+
+        override fun setValueAt(aValue: Any?, rowIndex: Int, columnIndex: Int) {
+            if (columnIndex == 0 && aValue is Boolean) {
+                val row = visibleRows.getOrNull(rowIndex) ?: return
+                if (!row.drift.isZombie) {
+                    row.selected = aValue
+                    fireTableCellUpdated(rowIndex, columnIndex)
+                    updateSelectionButtons()
+                }
+            }
+        }
+    }
+
+    private class SeverityCellRenderer : DefaultTableCellRenderer() {
+        override fun getTableCellRendererComponent(
+            table: JTable?,
+            value: Any?,
+            isSelected: Boolean,
+            hasFocus: Boolean,
+            row: Int,
+            column: Int
+        ): Component {
+            val c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column)
+            if (!isSelected) {
+                foreground = when (value?.toString()?.uppercase()) {
+                    "BREAKING" -> JBColor(Color(0xC62828), Color(0xFF6B68))
+                    "WARNING" -> JBColor(Color(0xB26A00), Color(0xFFC66D))
+                    "ZOMBIE" -> JBColor.GRAY
+                    else -> table?.foreground ?: JBColor.foreground()
+                }
+            }
+            font = font.deriveFont(Font.BOLD)
+            return c
+        }
+    }
+
+    private class MethodCellRenderer : DefaultTableCellRenderer() {
+        override fun getTableCellRendererComponent(
+            table: JTable?,
+            value: Any?,
+            isSelected: Boolean,
+            hasFocus: Boolean,
+            row: Int,
+            column: Int
+        ): Component {
+            val c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column)
+            if (!isSelected) {
+                foreground = when (value?.toString()?.uppercase()) {
+                    "GET" -> JBColor(Color(0x2E7D32), Color(0x6AAB73))
+                    "POST" -> JBColor(Color(0x1565C0), Color(0x589DF6))
+                    "PUT", "PATCH" -> JBColor(Color(0xB26A00), Color(0xFFC66D))
+                    "DELETE" -> JBColor(Color(0xC62828), Color(0xFF6B68))
+                    else -> table?.foreground ?: JBColor.foreground()
+                }
+            }
+            font = font.deriveFont(Font.BOLD)
+            return c
         }
     }
 }

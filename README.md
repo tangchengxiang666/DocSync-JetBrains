@@ -8,7 +8,8 @@
 - **接口级 Gutter 图标**：自动识别 `@RestController` / `@Controller` 与 `@GetMapping` / `@PostMapping` / `@PutMapping` / `@DeleteMapping` / `@PatchMapping` / `@RequestMapping`
 - **一键单接口同步 / 预览补丁**：只生成与同步当前接口，绝不覆盖 Apifox 中未改动的接口
 - **Spring Cloud / 多模块映射**：在 `Settings → Tools → DocSync` 中支持一键导入项目模块，按 IDEA 模块名或子目录前缀分别映射到不同的 Apifox `moduleId` 与 `targetEndpointFolderId`（未命中时自动回退默认配置）
-- **一键自动安装 / 更新 DocSync CLI**：未安装 `docsync` 时，点击设置页按钮或错误通知按钮即可自动识别系统架构从 GitHub Releases 下载并安装到 `~/.local/bin`
+- **可视化接口比对面板（ToolWindow）**：类似 `docsync ui` TUI 的原生可视化界面，左侧可勾选接口清单（支持按 `BREAKING` / `WARNING` / `ZOMBIE`、模块范围和关键字实时筛选），右侧查看结构化字段级漂移明细，支持批量预览补丁与一键增量同步到 Apifox
+- **一键自动安装 / 更新 DocSync CLI**：未安装 `docsync` 时，点击设置页按钮或错误通知按钮即可自动识别系统架构从 GitHub Releases 下载并安装到 `~/.local/bin`；若本机已安装且已是最新版本则自动跳过下载
 - **AI / MCP 快捷接入**：自动生成标准 `mcpServers` JSON 配置（使用环境变量占位符保护 Token），支持一键复制或写入项目 `.cursor/mcp.json`
 - **安全凭证存储**：Apifox Access Token 使用 JetBrains `PasswordSafe` 加密存储
 - **底部 ToolWindow**：一键全量扫描（`docsync check`）或 `git diff origin/main` 增量扫描
