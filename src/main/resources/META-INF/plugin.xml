@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.docsync.jetbrains</id>
     <name>DocSync</name>
-    <vendor url="https://docsync.tangchengxiang.win:8443">tangchengxiang666</vendor>
+    <vendor email="tangchnegxiang666@gmail.com" url="https://docsync.tangchengxiang.win:8443">tangchengxiang666</vendor>
 
     <!-- Compatible with all JetBrains IDEs: IntelliJ IDEA, GoLand, PyCharm, WebStorm, CLion, Rider, etc. -->
     <depends>com.intellij.modules.platform</depends>
