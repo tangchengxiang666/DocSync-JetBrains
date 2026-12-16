@@ -124,7 +124,7 @@ object SpringSourceNavigator {
     private fun findMethodInClass(cls: PsiClass, targetMethod: String, targetTmpl: String): PsiMethod? {
         for (m in cls.methods) {
             val ep = SpringEndpointResolver.resolve(m) ?: continue
-            if (ep.method.equals(targetMethod, ignoreCase = true) &&
+            if (ep.httpMethod.equals(targetMethod, ignoreCase = true) &&
                 normalizePathTemplate(ep.path) == targetTmpl
             ) {
                 return m
