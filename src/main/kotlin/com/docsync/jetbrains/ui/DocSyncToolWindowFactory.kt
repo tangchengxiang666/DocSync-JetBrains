@@ -801,8 +801,8 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         previewEndpoints(keys, "已勾选 ${keys.size} 个接口")
     }
 
-    private fun syncEndpointsWithConfirm(endpointKeys: List<String>) {
-        val target = resolveSelectedScopeTarget()
+    private fun syncEndpointsWithConfirm(endpointKeys: List<String>, overrideTarget: ResolvedTarget? = null) {
+        var target = overrideTarget ?: resolveSelectedScopeTarget()
         val s = DocSyncSettings.getInstance(project).state
         val modId = target?.apifoxModuleId?.ifBlank { null } ?: s.apifoxModuleId
         val folderId = target?.apifoxTargetFolderId?.ifBlank { null } ?: s.apifoxTargetFolderId
@@ -817,19 +817,42 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             appendLine()
             if (s.apifoxProjectId.isNotBlank()) appendLine("Apifox 项目 ID：${s.apifoxProjectId}")
             if (modId.isNotBlank()) appendLine("Apifox 模块 ID：$modId")
-            if (folderId.isNotBlank()) appendLine("Apifox 目录 ID：$folderId")
+            appendLine("Apifox 目标目录：${folderId.ifBlank { "根目录" }}")
             appendLine("（仅增量更新选中接口，不会覆盖 Apifox 中未改动的接口）")
         }
 
-        val choice = Messages.showYesNoDialog(
+        val choice = Messages.showDialog(
             project,
             targetInfo,
             "确认增量同步到 Apifox",
-            "确认同步",
-            "取消",
+            arrayOf("确认同步", "📂 选择 / 新建目录...", "取消"),
+            0,
             Messages.getQuestionIcon()
         )
-        if (choice != Messages.YES) return
+        if (choice == 1) {
+            if (s.apifoxProjectId.isBlank()) {
+                Messages.showWarningDialog(project, "请先在 设置 → 工具 → DocSync 中填写 Apifox 项目 ID。", "提示")
+                return
+            }
+            val picker = ApifoxFolderPickerDialog(
+                project = project,
+                projectId = s.apifoxProjectId,
+                initialModuleId = modId,
+                baseUrl = s.apifoxBaseUrl,
+                initialSelectedFolder = folderId
+            )
+            if (picker.showAndGet()) {
+                val nextTarget = ResolvedTarget(
+                    srcDir = target?.srcDir ?: s.srcDir,
+                    apifoxModuleId = picker.selectedModuleId.ifBlank { modId },
+                    apifoxTargetFolderId = picker.selectedFolderPath,
+                    matchedRule = target?.matchedRule
+                )
+                syncEndpointsWithConfirm(endpointKeys, nextTarget)
+            }
+            return
+        }
+        if (choice != 0) return
 
         ProgressManager.getInstance().run(object : Task.Backgroundable(
             project,

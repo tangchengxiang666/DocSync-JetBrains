@@ -2,6 +2,7 @@ package com.docsync.jetbrains.settings
 
 import com.docsync.jetbrains.cli.DocSyncCliInstaller
 import com.docsync.jetbrains.cli.DocSyncCliRunner
+import com.docsync.jetbrains.ui.ApifoxFolderPickerDialog
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.options.Configurable
@@ -66,7 +67,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
     private lateinit var configRows: RowsRange
 
     private val mappingTableModel = object : DefaultTableModel(
-        arrayOf("IDEA 模块名 / 目录前缀", "Apifox Module ID", "Apifox Folder ID", "源码目录覆盖（可选）"),
+        arrayOf("IDEA 模块名 / 目录前缀", "Apifox Module ID", "Apifox 目录 (路径或ID)", "源码目录覆盖（可选）"),
         0
     ) {
         override fun isCellEditable(row: Int, column: Int): Boolean = true
@@ -96,7 +97,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         specUrlField.emptyText.text = "例如：http://localhost:8080/v3/api-docs"
         apifoxProjectField.emptyText.text = "在 Apifox 项目设置中查看（纯数字 ID）"
         apifoxModuleField.emptyText.text = "留空则使用默认模块"
-        apifoxFolderField.emptyText.text = "留空则同步到根目录"
+        apifoxFolderField.emptyText.text = "留空同步到根目录，或点击右侧「选择目录」从 Apifox 拉取/新建"
         apifoxBaseUrlField.emptyText.text = "默认 https://api.apifox.com（私有化部署时填写）"
 
         val mappingPanel = createMappingPanel()
@@ -137,9 +138,12 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
                     row("默认模块 ID（可选）：") {
                         cell(apifoxModuleField).align(AlignX.FILL)
                     }
-                    row("默认目录 ID（可选）：") {
-                        cell(apifoxFolderField).align(AlignX.FILL)
-                    }
+                    row("默认目录（可选）：") {
+                        cell(apifoxFolderField)
+                            .align(AlignX.FILL)
+                            .resizableColumn()
+                        button("📂 选择目录...") { pickDefaultApifoxFolder() }
+                    }.rowComment("支持从 Apifox 在线拉取目录树点选、新建多级目录（如 老人端/体检记录），或填数字 Folder ID")
                     row("Base URL（可选）：") {
                         cell(apifoxBaseUrlField).align(AlignX.FILL)
                     }
@@ -264,11 +268,15 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
                 }
             }
         }
+        val pickFolderForRowBtn = JButton("📂 为选中行选 Apifox 目录...").apply {
+            addActionListener { pickFolderForSelectedMappingRows() }
+        }
         val toolbar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
             add(addRowBtn)
             add(removeRowBtn)
             add(clearRowsBtn)
             add(importModulesBtn)
+            add(pickFolderForRowBtn)
         }
         return JPanel(BorderLayout(0, 6)).apply {
             add(toolbar, BorderLayout.NORTH)
@@ -307,6 +315,63 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
             add(JBScrollPane(mcpPreviewArea).apply {
                 preferredSize = Dimension(640, 145)
             }, BorderLayout.CENTER)
+        }
+    }
+
+    private fun pickDefaultApifoxFolder() {
+        val pid = apifoxProjectField.text.trim()
+        if (pid.isBlank()) {
+            Messages.showWarningDialog(project, "请先填写 Apifox 项目 ID。", "提示")
+            return
+        }
+        val dialog = ApifoxFolderPickerDialog(
+            project = project,
+            projectId = pid,
+            initialModuleId = apifoxModuleField.text.trim(),
+            baseUrl = apifoxBaseUrlField.text.trim(),
+            tokenOverride = String(apifoxTokenField.password).trim(),
+            initialSelectedFolder = apifoxFolderField.text.trim()
+        )
+        if (dialog.showAndGet()) {
+            apifoxFolderField.text = dialog.selectedFolderPath
+            if (dialog.selectedModuleId.isNotBlank()) {
+                apifoxModuleField.text = dialog.selectedModuleId
+            }
+        }
+    }
+
+    private fun pickFolderForSelectedMappingRows() {
+        stopEditing()
+        val rows = mappingTable.selectedRows
+        if (rows.isEmpty()) {
+            Messages.showInfoMessage(project, "请先在下方表格中选中至少一行模块映射。", "提示")
+            return
+        }
+        val pid = apifoxProjectField.text.trim()
+        if (pid.isBlank()) {
+            Messages.showWarningDialog(project, "请先在上方填写 Apifox 项目 ID。", "提示")
+            return
+        }
+        val firstRow = rows.first()
+        val rowModId = (mappingTableModel.getValueAt(firstRow, 1) as? String)?.trim().orEmpty()
+            .ifBlank { apifoxModuleField.text.trim() }
+        val rowFolder = (mappingTableModel.getValueAt(firstRow, 2) as? String)?.trim().orEmpty()
+
+        val dialog = ApifoxFolderPickerDialog(
+            project = project,
+            projectId = pid,
+            initialModuleId = rowModId,
+            baseUrl = apifoxBaseUrlField.text.trim(),
+            tokenOverride = String(apifoxTokenField.password).trim(),
+            initialSelectedFolder = rowFolder
+        )
+        if (dialog.showAndGet()) {
+            for (r in rows) {
+                mappingTableModel.setValueAt(dialog.selectedFolderPath, r, 2)
+                if (dialog.selectedModuleId.isNotBlank()) {
+                    mappingTableModel.setValueAt(dialog.selectedModuleId, r, 1)
+                }
+            }
         }
     }
 
