@@ -192,7 +192,11 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             addActionListener { runScan(gitDiffBase = null) }
         }
         val scanDiffBtn = JButton("🔀 增量扫描 (git diff)").apply {
-            addActionListener { runScan(gitDiffBase = "origin/main") }
+            toolTipText = "对比设置中的增量扫描基准分支（默认 origin/main）"
+            addActionListener {
+                val baseRef = DocSyncSettings.getInstance(project).state.gitDiffBase.trim().ifBlank { "origin/main" }
+                runScan(gitDiffBase = baseRef)
+            }
         }
         toggleSelectAllBtn.addActionListener {
             val selectable = visibleRows.filter { !it.drift.isZombie }
@@ -411,6 +415,10 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         val added = LinkedHashSet<String>()
         // 1. Add user-configured module mappings first
         val mappings = DocSyncSettings.getInstance(project).state.moduleMappings
+            .filter { it.moduleOrPath.isNotBlank() }
+        if (mappings.isNotEmpty()) {
+            moduleScopeBox.addItem(GROUPED_SCOPE_LABEL)
+        }
         for (m in mappings) {
             val name = m.moduleOrPath.trim()
             if (name.isNotEmpty() && added.add(name)) {
@@ -440,19 +448,20 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         }
     }
 
-    private fun resolveSelectedScopeTarget(): ResolvedTarget? {
-        if (moduleScopeBox.selectedIndex <= 0) return null
-        val selectedName = moduleScopeBox.selectedItem as? String ?: return null
+    private fun resolveTargetForName(selectedName: String): ResolvedTarget {
         val settings = DocSyncSettings.getInstance(project)
         val resolved = settings.resolveTarget(selectedName, selectedName)
-        // If user didn't explicitly configure srcDirOverride in mapping, use IDEA module content root
         val mappedHasSrc = settings.state.moduleMappings.any {
             it.moduleOrPath.trim().equals(selectedName, ignoreCase = true) && it.srcDirOverride.isNotBlank()
         }
         val effectiveSrc = if (mappedHasSrc) {
             resolved.srcDir
         } else {
-            moduleRootMap[selectedName] ?: resolved.srcDir
+            moduleRootMap[selectedName] ?: run {
+                val base = project.basePath
+                val sub = if (!base.isNullOrBlank()) java.io.File(base, selectedName) else null
+                if (sub != null && sub.isDirectory) sub.absolutePath else resolved.srcDir
+            }
         }
         return ResolvedTarget(
             srcDir = effectiveSrc,
@@ -460,6 +469,13 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             apifoxTargetFolderId = resolved.apifoxTargetFolderId,
             matchedRule = selectedName
         )
+    }
+
+    private fun resolveSelectedScopeTarget(): ResolvedTarget? {
+        if (moduleScopeBox.selectedIndex <= 0) return null
+        val selectedName = moduleScopeBox.selectedItem as? String ?: return null
+        if (selectedName == GROUPED_SCOPE_LABEL) return null
+        return resolveTargetForName(selectedName)
     }
 
     private fun resolveModuleNameForFile(sourceFile: String): String {
@@ -489,6 +505,11 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
 
     private fun runScan(gitDiffBase: String?) {
         DocSyncPlatformSupport.saveAllDocumentsNow()
+        val selectedScope = moduleScopeBox.selectedItem as? String
+        if (selectedScope == GROUPED_SCOPE_LABEL) {
+            runGroupedModuleScan(gitDiffBase)
+            return
+        }
         val target = resolveSelectedScopeTarget()
         val scopeTag = target?.matchedRule?.let { " [$it]" }.orEmpty()
         val title = if (gitDiffBase == null) {
@@ -503,8 +524,8 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                 val res = DocSyncCliRunner.runCheckJson(project, gitDiffBase, target)
                 val parsed = DriftReportParser.parse(res.stdout)
                 ApplicationManager.getApplication().invokeLater {
-                    if (DocSyncCliRunner.isNotFoundError(res)) {
-                        DocSyncPlatformSupport.notifyCliError(project, "DocSync CLI 未安装", res)
+                    if (DocSyncCliRunner.isNotFoundError(res) || DocSyncCliRunner.isOutdatedCliFlagError(res)) {
+                        DocSyncPlatformSupport.notifyCliError(project, "DocSync CLI 异常", res)
                         return@invokeLater
                     }
                     if (parsed == null) {
@@ -513,23 +534,118 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                         DocSyncToolWindowFactory.showOutput(project, err)
                         return@invokeLater
                     }
-                    loadReport(parsed, scopeTag)
+                    loadReport(parsed, scopeTag, target)
                 }
             }
         })
     }
 
-    private fun loadReport(report: DriftReport, scopeTag: String) {
+    private fun runGroupedModuleScan(gitDiffBase: String?) {
+        val mappings = DocSyncSettings.getInstance(project).state.moduleMappings
+            .map { it.moduleOrPath.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (mappings.isEmpty()) {
+            DocSyncPlatformSupport.notifyInfo(project, "未配置多模块映射", "请先在 设置 → 工具 → DocSync 中配置多模块映射。")
+            return
+        }
+        val title = if (gitDiffBase == null) {
+            "DocSync: 正在按多模块映射分组全量扫描 (${mappings.size} 个模块)..."
+        } else {
+            "DocSync: 正在按多模块映射分组增量扫描 ($gitDiffBase)..."
+        }
+
+        ProgressManager.getInstance().run(object : Task.Backgroundable(project, title, true) {
+            override fun run(indicator: ProgressIndicator) {
+                indicator.isIndeterminate = false
+                val mergedRows = mutableListOf<EndpointRow>()
+                val moduleCounts = LinkedHashMap<String, Int>()
+                var totalChecked = 0
+                var totalBreaking = 0
+                var totalWarning = 0
+                var totalZombie = 0
+                val errors = mutableListOf<String>()
+
+                for ((idx, modName) in mappings.withIndex()) {
+                    if (indicator.isCanceled) break
+                    indicator.text = "正在扫描模块 (${idx + 1}/${mappings.size}): $modName..."
+                    indicator.fraction = idx.toDouble() / mappings.size.toDouble()
+                    val modTarget = resolveTargetForName(modName)
+                    val res = DocSyncCliRunner.runCheckJson(project, gitDiffBase, modTarget)
+                    if (DocSyncCliRunner.isNotFoundError(res) || DocSyncCliRunner.isOutdatedCliFlagError(res)) {
+                        ApplicationManager.getApplication().invokeLater {
+                            DocSyncPlatformSupport.notifyCliError(project, "DocSync CLI 异常", res)
+                        }
+                        return
+                    }
+                    val parsed = DriftReportParser.parse(res.stdout)
+                    if (parsed == null) {
+                        val err = res.stderr.ifBlank { res.stdout }.ifBlank { "退出码 ${res.exitCode}" }
+                        errors.add("[$modName] $err")
+                        continue
+                    }
+                    totalChecked += parsed.checkedEndpoints
+                    totalBreaking += parsed.breakingCount
+                    totalWarning += parsed.warningCount
+                    totalZombie += parsed.zombieCount
+                    for (ep in parsed.endpoints) {
+                        mergedRows.add(
+                            EndpointRow(
+                                drift = ep,
+                                selected = !ep.isZombie,
+                                moduleName = modName,
+                                target = modTarget
+                            )
+                        )
+                        moduleCounts[modName] = (moduleCounts[modName] ?: 0) + 1
+                    }
+                }
+                indicator.fraction = 1.0
+
+                val mergedReport = DriftReport(
+                    checkedEndpoints = totalChecked,
+                    driftedEndpoints = mergedRows.size,
+                    breakingCount = totalBreaking,
+                    warningCount = totalWarning,
+                    zombieCount = totalZombie,
+                    endpoints = mergedRows.map { it.drift }
+                )
+
+                ApplicationManager.getApplication().invokeLater {
+                    currentReport = mergedReport
+                    allRows.clear()
+                    allRows.addAll(mergedRows)
+                    rebuildModuleFilterOptions(moduleCounts)
+                    applyFilters()
+                    updateSummary(" [按映射分组 · ${mappings.size} 模块]")
+                    if (visibleRows.isNotEmpty()) {
+                        endpointTable.setRowSelectionInterval(0, 0)
+                        renderSelectedDetail()
+                    } else {
+                        clearDetail()
+                    }
+                    if (errors.isNotEmpty()) {
+                        DocSyncToolWindowFactory.appendOutput(
+                            project,
+                            "[GROUPED SCAN PARTIAL ERRORS]\n" + errors.joinToString("\n")
+                        )
+                    }
+                }
+            }
+        })
+    }
+
+    private fun loadReport(report: DriftReport, scopeTag: String, scopeTarget: ResolvedTarget? = null) {
         currentReport = report
         allRows.clear()
         val moduleCounts = LinkedHashMap<String, Int>()
         for (ep in report.endpoints) {
-            val modName = resolveModuleNameForFile(ep.sourceFile)
+            val modName = scopeTarget?.matchedRule ?: resolveModuleNameForFile(ep.sourceFile)
             if (modName.isNotEmpty()) {
                 moduleCounts[modName] = (moduleCounts[modName] ?: 0) + 1
             }
             // Default-select non-zombie drifted endpoints for fast sync workflow
-            allRows.add(EndpointRow(drift = ep, selected = !ep.isZombie, moduleName = modName))
+            allRows.add(EndpointRow(drift = ep, selected = !ep.isZombie, moduleName = modName, target = scopeTarget))
         }
         rebuildModuleFilterOptions(moduleCounts)
         applyFilters()
@@ -704,7 +820,8 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             return
         }
         val ep = row.drift
-        detailTitleLabel.text = "${ep.method} ${ep.path}  [${localizeSeverity(if (row.synced) "SYNCED" else ep.severity)}]  (${ep.items.size} 处差异)"
+        val modTag = if (row.moduleName.isNotBlank()) "  (${row.moduleName})" else ""
+        detailTitleLabel.text = "${ep.method} ${ep.path}$modTag  [${localizeSeverity(if (row.synced) "SYNCED" else ep.severity)}]  (${ep.items.size} 处差异)"
         detailTitleLabel.cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         detailJumpBtn.isEnabled = !ep.isZombie
         detailCopyPathBtn.isEnabled = true
@@ -793,9 +910,94 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
     }
 
     private fun syncSelectedEndpoints() {
-        val keys = allRows.filter { it.selected && !it.drift.isZombie }.map { it.drift.key }
-        if (keys.isEmpty()) return
-        syncEndpointsWithConfirm(keys)
+        val selectedRows = allRows.filter { it.selected && !it.drift.isZombie }
+        if (selectedRows.isEmpty()) return
+        val grouped = selectedRows.groupBy { it.target }
+        if (grouped.size > 1 || (grouped.size == 1 && grouped.keys.first() != null && resolveSelectedScopeTarget() == null)) {
+            syncGroupedRowsWithConfirm(grouped)
+            return
+        }
+        syncEndpointsWithConfirm(selectedRows.map { it.drift.key })
+    }
+
+    private fun syncGroupedRowsWithConfirm(grouped: Map<ResolvedTarget?, List<EndpointRow>>) {
+        val totalCount = grouped.values.sumOf { it.size }
+        val s = DocSyncSettings.getInstance(project).state
+        val summary = buildString {
+            appendLine("确认按多模块映射分组，将以下 $totalCount 个接口安全增量同步到 Apifox？")
+            appendLine()
+            for ((target, rows) in grouped) {
+                val label = target?.matchedRule ?: "默认模块"
+                val modId = target?.apifoxModuleId?.ifBlank { null } ?: s.apifoxModuleId.ifBlank { "默认" }
+                appendLine("  • [$label] ${rows.size} 个接口 → Apifox 模块: $modId")
+            }
+            appendLine()
+            if (s.apifoxProjectId.isNotBlank()) appendLine("Apifox 项目 ID：${s.apifoxProjectId}")
+            appendLine("（将按模块自动分组同步，不会覆盖 Apifox 中未改动的接口）")
+        }
+        val choice = Messages.showYesNoDialog(
+            project,
+            summary,
+            "确认分组增量同步到 Apifox",
+            "确认同步",
+            "取消",
+            Messages.getQuestionIcon()
+        )
+        if (choice != Messages.YES) return
+        DocSyncPlatformSupport.saveAllDocumentsNow()
+
+        ProgressManager.getInstance().run(object : Task.Backgroundable(
+            project,
+            "DocSync: 正在分组同步 $totalCount 个接口到 Apifox...",
+            true
+        ) {
+            override fun run(indicator: ProgressIndicator) {
+                indicator.isIndeterminate = false
+                val entries = grouped.entries.toList()
+                val syncedRows = mutableListOf<EndpointRow>()
+                val failedLogs = mutableListOf<String>()
+                for ((idx, entry) in entries.withIndex()) {
+                    if (indicator.isCanceled) break
+                    val (target, rows) = entry
+                    val label = target?.matchedRule ?: "默认"
+                    indicator.text = "正在同步模块 (${idx + 1}/${entries.size}): $label (${rows.size} 个接口)..."
+                    indicator.fraction = idx.toDouble() / entries.size.toDouble()
+                    val res = DocSyncCliRunner.runPatchMultiple(
+                        project = project,
+                        endpointFilters = rows.map { it.drift.key },
+                        syncApifox = true,
+                        dryRun = false,
+                        target = target
+                    )
+                    if (res.exitCode == 0) {
+                        syncedRows.addAll(rows)
+                    } else {
+                        failedLogs.add("[$label] ${res.stderr.ifBlank { res.stdout }}")
+                    }
+                }
+                indicator.fraction = 1.0
+                ApplicationManager.getApplication().invokeLater {
+                    for (r in syncedRows) {
+                        r.synced = true
+                        r.selected = false
+                    }
+                    endpointTableModel.fireTableDataChanged()
+                    updateSelectionButtons()
+                    if (failedLogs.isEmpty()) {
+                        NotificationGroupManager.getInstance()
+                            .getNotificationGroup("DocSync Notifications")
+                            .createNotification("DocSync 分组同步成功", "已按模块映射成功同步 ${syncedRows.size} 个接口到 Apifox。", NotificationType.INFORMATION)
+                            .notify(project)
+                        summaryLabel.text = "✓ 已分组同步 ${syncedRows.size} 个接口到 Apifox"
+                    } else {
+                        DocSyncToolWindowFactory.showOutput(
+                            project,
+                            "[GROUPED SYNC PARTIAL FAILURE]\n成功 ${syncedRows.size} 个，失败模块：\n" + failedLogs.joinToString("\n")
+                        )
+                    }
+                }
+            }
+        })
     }
 
     private fun previewSelectedEndpoints() {
@@ -918,8 +1120,13 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         val drift: EndpointDrift,
         var selected: Boolean,
         var synced: Boolean = false,
-        val moduleName: String = ""
+        val moduleName: String = "",
+        val target: ResolvedTarget? = null
     )
+
+    companion object {
+        private const val GROUPED_SCOPE_LABEL = "按多模块映射分组扫描"
+    }
 
     private inner class EndpointTableModel : AbstractTableModel() {
         private val cols = arrayOf("选", "级别", "Method", "接口路径", "差异数")

@@ -24,6 +24,10 @@
                 id="com.docsync.jetbrains.settings.DocSyncConfigurable"
                 displayName="DocSync"/>
 
+        <codeInsight.lineMarkerProvider
+                language=""
+                implementationClass="com.docsync.jetbrains.ui.MultiLangEndpointLineMarkerProvider"/>
+
         <editorNotificationProvider
                 implementation="com.docsync.jetbrains.spring.DocSyncDriftBannerProvider"/>
 

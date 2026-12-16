@@ -46,6 +46,8 @@ class DocSyncSettings(private val project: Project) : PersistentStateComponent<D
         var apifoxModuleId: String = "",
         var apifoxTargetFolderId: String = "",
         var apifoxBaseUrl: String = "",
+        var apifoxOverwriteBehavior: String = "OVERWRITE_EXISTING",
+        var gitDiffBase: String = "origin/main",
         var uiLang: String = "auto",
         var autoCheckOnSave: Boolean = true,
         var checkDescriptions: Boolean = false,

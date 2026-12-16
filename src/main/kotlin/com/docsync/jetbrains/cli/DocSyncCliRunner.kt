@@ -52,6 +52,19 @@ object DocSyncCliRunner {
             (msg.contains("not found") && msg.contains("docsync"))
     }
 
+    fun isOutdatedCliFlagError(result: CliResult): Boolean {
+        if (result.exitCode == 0) return false
+        val msg = (result.stderr + "\n" + result.stdout).lowercase()
+        return msg.contains("unknown flag:") && (
+            msg.contains("--check-descriptions") ||
+                msg.contains("--target-folder-path") ||
+                msg.contains("--apifox-overwrite") ||
+                msg.contains("--endpoints-file") ||
+                msg.contains("--file") ||
+                msg.contains("--no-cache")
+            )
+    }
+
     fun checkVersion(project: Project, cliPath: String): CliResult {
         return exec(project, cliPath, listOf("--version"), emptyMap())
     }
@@ -150,6 +163,10 @@ object DocSyncCliRunner {
                     } else {
                         args.addAll(listOf("--target-folder-path", folderVal))
                     }
+                }
+                val overwrite = s.apifoxOverwriteBehavior.trim().uppercase()
+                if (overwrite.isNotBlank() && overwrite != "OVERWRITE_EXISTING") {
+                    args.addAll(listOf("--apifox-overwrite", overwrite))
                 }
             }
             val env = buildEnv(svc)

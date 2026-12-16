@@ -46,8 +46,23 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         }
     }
 
+    private enum class OverwriteOption(val key: String, val label: String) {
+        OVERWRITE_EXISTING("OVERWRITE_EXISTING", "覆盖已有接口（OVERWRITE_EXISTING，推荐）"),
+        AUTO_MERGE("AUTO_MERGE", "智能合并（AUTO_MERGE，保留文档手写项）"),
+        KEEP_EXISTING("KEEP_EXISTING", "跳过已有接口（KEEP_EXISTING，仅新增）"),
+        CREATE_NEW("CREATE_NEW", "保留两者并新建（CREATE_NEW）");
+
+        override fun toString(): String = label
+
+        companion object {
+            fun fromKey(key: String): OverwriteOption =
+                entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: OVERWRITE_EXISTING
+        }
+    }
+
     private val cliPathField = JBTextField()
     private val srcDirField = JBTextField()
+    private val gitDiffBaseField = JBTextField()
     private val docSourceTypeBox = ComboBox(DocSourceOption.entries.toTypedArray())
 
     private val specPathField = JBTextField()
@@ -56,6 +71,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
     private val apifoxModuleField = JBTextField()
     private val apifoxFolderField = JBTextField()
     private val apifoxBaseUrlField = JBTextField()
+    private val apifoxOverwriteBox = ComboBox(OverwriteOption.entries.toTypedArray())
     private val apifoxTokenField = JBPasswordField()
     private val uiLangBox = ComboBox(arrayOf("auto", "zh", "en"))
     private val autoCheckOnSaveBox = JBCheckBox("保存接口文件（Controller / Handler / Router）时后台静默检测漂移")
@@ -99,6 +115,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         apifoxModuleField.emptyText.text = "留空则使用默认模块"
         apifoxFolderField.emptyText.text = "留空同步到根目录；支持填目录路径（如 社区管理/评论）或数字 Folder ID"
         apifoxBaseUrlField.emptyText.text = "默认 https://api.apifox.com（私有化部署时填写）"
+        gitDiffBaseField.emptyText.text = "默认 origin/main（例如 origin/dev、origin/master）"
 
         val mappingPanel = createMappingPanel()
         val mcpPanel = createMcpPanel()
@@ -116,6 +133,10 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
                 row("源码目录：") {
                     cell(srcDirField).align(AlignX.FILL)
                 }.rowComment("留空时优先读取项目 .docsyncrc.yaml 中的 src，若无配置文件则自动使用当前 IDEA 打开的项目根目录")
+
+                row("增量扫描基准分支：") {
+                    cell(gitDiffBaseField).align(AlignX.FILL)
+                }.rowComment("工具窗口点击「增量扫描 (git diff)」时对比的 Git 基准分支/标签（默认 origin/main）")
 
                 row("输出语言：") {
                     cell(uiLangBox)
@@ -148,6 +169,9 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
                     row("Base URL（可选）：") {
                         cell(apifoxBaseUrlField).align(AlignX.FILL)
                     }
+                    row("已有接口冲突策略：") {
+                        cell(apifoxOverwriteBox).align(AlignX.FILL)
+                    }.rowComment("控制同步到 Apifox 时如何处理已存在的同名接口与数据模型")
                     row("Access Token：") {
                         cell(apifoxTokenField).align(AlignX.FILL)
                     }.rowComment("留空时自动读取环境变量 APIFOX_ACCESS_TOKEN；填写后通过 JetBrains PasswordSafe 加密存储")
@@ -422,8 +446,10 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         val currentToken = String(apifoxTokenField.password).trim()
         val savedToken = svc.getApifoxToken()
         val selectedType = (docSourceTypeBox.selectedItem as? DocSourceOption)?.key ?: DocSourceOption.APIFOX.key
+        val selectedOverwrite = (apifoxOverwriteBox.selectedItem as? OverwriteOption)?.key ?: OverwriteOption.OVERWRITE_EXISTING.key
         return cliPathField.text.trim() != s.cliPath ||
             srcDirField.text.trim() != s.srcDir ||
+            gitDiffBaseField.text.trim().ifBlank { "origin/main" } != s.gitDiffBase.ifBlank { "origin/main" } ||
             selectedType != svc.effectiveDocSourceType() ||
             specPathField.text.trim() != s.specPath ||
             specUrlField.text.trim() != s.specUrl ||
@@ -431,6 +457,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
             apifoxModuleField.text.trim() != s.apifoxModuleId ||
             apifoxFolderField.text.trim() != s.apifoxTargetFolderId ||
             apifoxBaseUrlField.text.trim() != s.apifoxBaseUrl ||
+            selectedOverwrite != s.apifoxOverwriteBehavior.ifBlank { "OVERWRITE_EXISTING" } ||
             (uiLangBox.selectedItem as? String ?: "auto") != s.uiLang ||
             autoCheckOnSaveBox.isSelected != s.autoCheckOnSave ||
             checkDescriptionsBox.isSelected != s.checkDescriptions ||
@@ -444,6 +471,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         val s = svc.state
         s.cliPath = cliPathField.text.trim().ifBlank { "docsync" }
         s.srcDir = srcDirField.text.trim()
+        s.gitDiffBase = gitDiffBaseField.text.trim().ifBlank { "origin/main" }
         s.docSourceType = (docSourceTypeBox.selectedItem as? DocSourceOption)?.key ?: DocSourceOption.APIFOX.key
         s.specPath = specPathField.text.trim()
         s.specUrl = specUrlField.text.trim()
@@ -451,6 +479,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         s.apifoxModuleId = apifoxModuleField.text.trim()
         s.apifoxTargetFolderId = apifoxFolderField.text.trim()
         s.apifoxBaseUrl = apifoxBaseUrlField.text.trim()
+        s.apifoxOverwriteBehavior = (apifoxOverwriteBox.selectedItem as? OverwriteOption)?.key ?: OverwriteOption.OVERWRITE_EXISTING.key
         s.uiLang = uiLangBox.selectedItem as? String ?: "auto"
         s.autoCheckOnSave = autoCheckOnSaveBox.isSelected
         s.checkDescriptions = checkDescriptionsBox.isSelected
@@ -465,6 +494,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         val s = svc.state
         cliPathField.text = s.cliPath.ifBlank { "docsync" }
         srcDirField.text = s.srcDir
+        gitDiffBaseField.text = s.gitDiffBase.ifBlank { "origin/main" }
         val opt = DocSourceOption.fromKey(svc.effectiveDocSourceType())
         docSourceTypeBox.selectedItem = opt
         updateDocSourceVisibility()
@@ -474,6 +504,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         apifoxModuleField.text = s.apifoxModuleId
         apifoxFolderField.text = s.apifoxTargetFolderId
         apifoxBaseUrlField.text = s.apifoxBaseUrl
+        apifoxOverwriteBox.selectedItem = OverwriteOption.fromKey(s.apifoxOverwriteBehavior)
         apifoxTokenField.text = svc.getApifoxToken()
         uiLangBox.selectedItem = s.uiLang.ifBlank { "auto" }
         autoCheckOnSaveBox.isSelected = s.autoCheckOnSave

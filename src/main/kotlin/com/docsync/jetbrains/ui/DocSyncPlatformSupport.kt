@@ -47,12 +47,23 @@ object DocSyncPlatformSupport {
     }
 
     fun notifyCliError(project: Project, title: String, res: CliResult) {
-        val err = res.stderr.ifBlank { res.stdout }.ifBlank { "未知错误，请检查 Settings → Tools → DocSync 配置" }
+        val isOutdated = DocSyncCliRunner.isOutdatedCliFlagError(res)
+        val rawErr = res.stderr.ifBlank { res.stdout }.ifBlank { "未知错误，请检查 Settings → Tools → DocSync 配置" }
+        val err = if (isOutdated) {
+            "当前本地 DocSync CLI 版本过低，不支持已开启的新参数（$rawErr）。请点击下方按钮一键升级到最新版本。"
+        } else {
+            rawErr
+        }
         val notif = NotificationGroupManager.getInstance()
             .getNotificationGroup("DocSync Notifications")
             .createNotification(title, err, NotificationType.ERROR)
         if (DocSyncCliRunner.isNotFoundError(res)) {
             notif.addAction(NotificationAction.createSimple("立即一键安装 DocSync CLI") {
+                notif.expire()
+                DocSyncCliInstaller.installInBackground(project)
+            })
+        } else if (isOutdated) {
+            notif.addAction(NotificationAction.createSimple("立即一键升级 DocSync CLI") {
                 notif.expire()
                 DocSyncCliInstaller.installInBackground(project)
             })
