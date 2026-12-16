@@ -1,6 +1,5 @@
 package com.docsync.jetbrains.ui
 
-import com.docsync.jetbrains.cli.DocSyncCliInstaller
 import com.docsync.jetbrains.cli.DocSyncCliRunner
 import com.docsync.jetbrains.cli.DriftReport
 import com.docsync.jetbrains.cli.DriftReportParser
@@ -117,6 +116,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
 
     private val syncSelectedBtn = JButton("⚡ 同步已勾选 (0)")
     private val previewSelectedBtn = JButton("📄 预览已勾选补丁")
+    private val toggleSelectAllBtn = JButton("☑ 全选")
 
     private val endpointTableModel = EndpointTableModel()
     private val endpointTable = JBTable(endpointTableModel).apply {
@@ -178,34 +178,16 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         val scanDiffBtn = JButton("🔀 增量扫描 (git diff)").apply {
             addActionListener { runScan(gitDiffBase = "origin/main") }
         }
-        val selectAllBtn = JButton("☑ 全选可同步").apply {
-            addActionListener {
-                visibleRows.forEach { if (!it.drift.isZombie) it.selected = true }
-                endpointTableModel.fireTableDataChanged()
-                updateSelectionButtons()
+        toggleSelectAllBtn.addActionListener {
+            val selectable = visibleRows.filter { !it.drift.isZombie }
+            val allSelected = selectable.isNotEmpty() && selectable.all { it.selected }
+            if (allSelected) {
+                selectable.forEach { it.selected = false }
+            } else {
+                selectable.forEach { it.selected = true }
             }
-        }
-        val clearSelectBtn = JButton("☐ 取消全选").apply {
-            addActionListener {
-                allRows.forEach { it.selected = false }
-                endpointTableModel.fireTableDataChanged()
-                updateSelectionButtons()
-            }
-        }
-        val installCliBtn = JButton("⬇ 安装/更新 CLI").apply {
-            addActionListener {
-                DocSyncCliInstaller.installInBackground(
-                    project = project,
-                    onSuccess = { res ->
-                        val msg = if (res.alreadyUpToDate) {
-                            "[CLI UP-TO-DATE] DocSync ${res.version} (${res.executablePath})\n"
-                        } else {
-                            "[CLI INSTALLED] DocSync ${res.version} -> ${res.executablePath}\n"
-                        }
-                        DocSyncToolWindowFactory.appendOutput(project, msg)
-                    }
-                )
-            }
+            endpointTableModel.fireTableDataChanged()
+            updateSelectionButtons()
         }
         val settingsBtn = JButton("⚙ 设置").apply {
             addActionListener {
@@ -248,7 +230,6 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             add(moduleScopeBox)
             add(syncSelectedBtn)
             add(previewSelectedBtn)
-            add(installCliBtn)
             add(settingsBtn)
         }
 
@@ -257,8 +238,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             add(severityFilterBox)
             add(JBLabel("过滤:"))
             add(searchField)
-            add(selectAllBtn)
-            add(clearSelectBtn)
+            add(toggleSelectAllBtn)
             add(summaryLabel)
         }
 
@@ -403,6 +383,11 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         syncSelectedBtn.text = "⚡ 同步已勾选 ($count)"
         syncSelectedBtn.isEnabled = count > 0
         previewSelectedBtn.isEnabled = count > 0
+
+        val selectable = visibleRows.filter { !it.drift.isZombie }
+        val allSelected = selectable.isNotEmpty() && selectable.all { it.selected }
+        toggleSelectAllBtn.text = if (allSelected) "☐ 取消全选" else "☑ 全选"
+        toggleSelectAllBtn.isEnabled = selectable.isNotEmpty()
     }
 
     private fun selectedVisibleRow(): EndpointRow? {
