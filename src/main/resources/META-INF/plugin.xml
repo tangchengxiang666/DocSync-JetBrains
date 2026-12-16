@@ -19,6 +19,9 @@
                 language="JAVA"
                 implementationClass="com.docsync.jetbrains.spring.SpringEndpointLineMarkerProvider"/>
 
+        <editorNotificationProvider
+                implementation="com.docsync.jetbrains.spring.DocSyncDriftBannerProvider"/>
+
         <toolWindow
                 id="DocSync"
                 anchor="bottom"
@@ -27,4 +30,10 @@
 
         <notificationGroup id="DocSync Notifications" displayType="BALLOON"/>
     </extensions>
+
+    <projectListeners>
+        <listener
+                class="com.docsync.jetbrains.spring.DocSyncSaveListener"
+                topic="com.intellij.openapi.fileEditor.FileDocumentManagerListener"/>
+    </projectListeners>
 </idea-plugin>

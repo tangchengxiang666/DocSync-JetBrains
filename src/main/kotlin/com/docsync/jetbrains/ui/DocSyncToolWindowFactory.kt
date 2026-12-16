@@ -4,6 +4,7 @@ import com.docsync.jetbrains.cli.DocSyncCliRunner
 import com.docsync.jetbrains.cli.DriftReport
 import com.docsync.jetbrains.cli.DriftReportParser
 import com.docsync.jetbrains.cli.EndpointDrift
+import com.docsync.jetbrains.settings.DocSyncIgnoreWriter
 import com.docsync.jetbrains.settings.DocSyncSettings
 import com.docsync.jetbrains.settings.ResolvedTarget
 import com.docsync.jetbrains.spring.SpringEndpointLineMarkerProvider
@@ -283,6 +284,10 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                             addActionListener { syncEndpointsWithConfirm(listOf(ep.key)) }
                         })
                     }
+                    addSeparator()
+                    add(JMenuItem("🚫 忽略此接口（写入 .docsyncrc.yaml）").apply {
+                        addActionListener { ignoreEndpoint(ep.key) }
+                    })
                 }
                 menu.show(e.component, e.x, e.y)
             }
@@ -308,6 +313,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                 detailTable.setRowSelectionInterval(detailIdx, detailIdx)
                 val epRow = selectedVisibleRow() ?: return
                 val fieldPath = detailTableModel.getValueAt(detailIdx, 2)?.toString().orEmpty()
+                val leafField = fieldPath.substringAfterLast('.').removeSuffix("[]").trim()
                 val menu = JPopupMenu().apply {
                     add(JMenuItem("📍 跳转到字段定义 ($fieldPath)").apply {
                         addActionListener { SpringSourceNavigator.navigateToField(project, epRow.drift, fieldPath) }
@@ -315,6 +321,17 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                     add(JMenuItem("📋 复制字段路径").apply {
                         addActionListener { copyPathToClipboard(fieldPath) }
                     })
+                    if (fieldPath.isNotBlank() && fieldPath != "-" && fieldPath != "endpoint") {
+                        addSeparator()
+                        add(JMenuItem("🚫 忽略此字段路径 ($fieldPath)").apply {
+                            addActionListener { ignoreFieldPattern(fieldPath) }
+                        })
+                        if (leafField.isNotEmpty() && leafField != fieldPath) {
+                            add(JMenuItem("🚫 全局忽略所有同名字段 (*.$leafField)").apply {
+                                addActionListener { ignoreFieldPattern("*.$leafField") }
+                            })
+                        }
+                    }
                 }
                 menu.show(e.component, e.x, e.y)
             }
@@ -720,6 +737,56 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             .getNotificationGroup("DocSync Notifications")
             .createNotification("已复制到剪贴板", text, NotificationType.INFORMATION)
             .notify(project)
+    }
+
+    private fun ignoreEndpoint(endpointKey: String) {
+        val (ok, msg) = DocSyncIgnoreWriter.addIgnoredEndpoint(project, endpointKey)
+        NotificationGroupManager.getInstance()
+            .getNotificationGroup("DocSync Notifications")
+            .createNotification(
+                if (ok) "已加入忽略规则" else "写入忽略规则失败",
+                msg,
+                if (ok) NotificationType.INFORMATION else NotificationType.ERROR
+            )
+            .notify(project)
+        if (ok) {
+            allRows.removeAll { it.drift.key.equals(endpointKey, ignoreCase = true) }
+            applyFilters()
+        }
+    }
+
+    private fun ignoreFieldPattern(pattern: String) {
+        val (ok, msg) = DocSyncIgnoreWriter.addIgnoredField(project, pattern)
+        NotificationGroupManager.getInstance()
+            .getNotificationGroup("DocSync Notifications")
+            .createNotification(
+                if (ok) "已加入忽略规则" else "写入忽略规则失败",
+                msg,
+                if (ok) NotificationType.INFORMATION else NotificationType.ERROR
+            )
+            .notify(project)
+        if (ok) {
+            val isWildcard = pattern.startsWith("*.")
+            val suffix = pattern.removePrefix("*.")
+            val iter = allRows.listIterator()
+            while (iter.hasNext()) {
+                val row = iter.next()
+                val remaining = row.drift.items.filterNot { item ->
+                    val p = item.path
+                    if (isWildcard) {
+                        p == suffix || p.endsWith(".$suffix") || p.endsWith("[].$suffix")
+                    } else {
+                        p.equals(pattern, ignoreCase = true)
+                    }
+                }
+                if (remaining.isEmpty()) {
+                    iter.remove()
+                } else if (remaining.size != row.drift.items.size) {
+                    iter.set(row.copy(drift = row.drift.copy(items = remaining)))
+                }
+            }
+            applyFilters()
+        }
     }
 
     private fun syncSelectedEndpoints() {

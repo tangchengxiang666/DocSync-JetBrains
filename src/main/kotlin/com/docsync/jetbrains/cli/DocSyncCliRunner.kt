@@ -77,12 +77,16 @@ object DocSyncCliRunner {
         project: Project,
         gitDiffBase: String? = null,
         target: ResolvedTarget? = null,
-        noCache: Boolean = false
+        noCache: Boolean = false,
+        fileFilter: String? = null
     ): CliResult {
         val svc = DocSyncSettings.getInstance(project)
         val s = svc.state
         val args = mutableListOf("check", "--format", "json", "--fail-on", "none")
         appendCommonFlags(project, args, svc, target, syncApifox = false)
+        if (!fileFilter.isNullOrBlank()) {
+            args.addAll(listOf("--file", fileFilter.trim()))
+        }
         if (noCache) {
             args.add("--no-cache")
         }

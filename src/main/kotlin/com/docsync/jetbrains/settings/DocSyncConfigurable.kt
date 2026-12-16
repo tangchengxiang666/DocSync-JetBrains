@@ -8,6 +8,7 @@ import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.Messages
+import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBPasswordField
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextArea
@@ -57,6 +58,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
     private val apifoxBaseUrlField = JBTextField()
     private val apifoxTokenField = JBPasswordField()
     private val uiLangBox = ComboBox(arrayOf("auto", "zh", "en"))
+    private val autoCheckOnSaveBox = JBCheckBox("保存 Controller 文件时后台静默检测漂移（在编辑器顶部显示轻量提醒条）")
 
     private lateinit var apifoxRows: RowsRange
     private lateinit var specRows: RowsRange
@@ -117,6 +119,10 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
                 row("输出语言：") {
                     cell(uiLangBox)
                 }.rowComment("CLI 报告与提示语言（auto 自动跟随系统语言）")
+
+                row("实时漂移提醒：") {
+                    cell(autoCheckOnSaveBox)
+                }.rowComment("仅针对包含 @RestController / @Controller 的文件走 --file 极速单文件检测，不阻塞编辑")
             }
 
             group("目标文档源") {
@@ -421,6 +427,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
             apifoxFolderField.text.trim() != s.apifoxTargetFolderId ||
             apifoxBaseUrlField.text.trim() != s.apifoxBaseUrl ||
             (uiLangBox.selectedItem as? String ?: "auto") != s.uiLang ||
+            autoCheckOnSaveBox.isSelected != s.autoCheckOnSave ||
             currentToken != savedToken ||
             collectTableMappings() != s.moduleMappings
     }
@@ -439,6 +446,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         s.apifoxTargetFolderId = apifoxFolderField.text.trim()
         s.apifoxBaseUrl = apifoxBaseUrlField.text.trim()
         s.uiLang = uiLangBox.selectedItem as? String ?: "auto"
+        s.autoCheckOnSave = autoCheckOnSaveBox.isSelected
         s.moduleMappings = collectTableMappings().toMutableList()
         svc.setApifoxToken(String(apifoxTokenField.password))
         mcpPreviewArea.text = buildMcpSnippet()
@@ -461,6 +469,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         apifoxBaseUrlField.text = s.apifoxBaseUrl
         apifoxTokenField.text = svc.getApifoxToken()
         uiLangBox.selectedItem = s.uiLang.ifBlank { "auto" }
+        autoCheckOnSaveBox.isSelected = s.autoCheckOnSave
 
         mappingTableModel.rowCount = 0
         for (m in s.moduleMappings) {

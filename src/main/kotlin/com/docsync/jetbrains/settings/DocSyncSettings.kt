@@ -47,6 +47,7 @@ class DocSyncSettings(private val project: Project) : PersistentStateComponent<D
         var apifoxTargetFolderId: String = "",
         var apifoxBaseUrl: String = "",
         var uiLang: String = "auto",
+        var autoCheckOnSave: Boolean = true,
         var moduleMappings: MutableList<ModuleMapping> = mutableListOf()
     )
 
