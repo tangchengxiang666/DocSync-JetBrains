@@ -62,7 +62,7 @@ object DocSyncCliRunner {
         val svc = DocSyncSettings.getInstance(project)
         val s = svc.state
         val args = mutableListOf("check", "--no-color")
-        appendCommonFlags(args, s, target, syncApifox = false)
+        appendCommonFlags(project, args, svc, target, syncApifox = false)
         if (!fileFilter.isNullOrBlank()) {
             args.addAll(listOf("--file", fileFilter.trim()))
         }
@@ -82,7 +82,7 @@ object DocSyncCliRunner {
         val svc = DocSyncSettings.getInstance(project)
         val s = svc.state
         val args = mutableListOf("check", "--format", "json", "--fail-on", "none")
-        appendCommonFlags(args, s, target, syncApifox = false)
+        appendCommonFlags(project, args, svc, target, syncApifox = false)
         if (noCache) {
             args.add("--no-cache")
         }
@@ -116,7 +116,7 @@ object DocSyncCliRunner {
         val svc = DocSyncSettings.getInstance(project)
         val s = svc.state
         val args = mutableListOf("patch", "--format", "json")
-        appendCommonFlags(args, s, target, syncApifox = syncApifox)
+        appendCommonFlags(project, args, svc, target, syncApifox = syncApifox)
         if (!fileFilter.isNullOrBlank()) {
             args.addAll(listOf("--file", fileFilter.trim()))
         }
@@ -138,30 +138,50 @@ object DocSyncCliRunner {
     }
 
     private fun appendCommonFlags(
+        project: Project,
         args: MutableList<String>,
-        s: DocSyncSettings.State,
+        svc: DocSyncSettings,
         target: ResolvedTarget?,
         syncApifox: Boolean
     ) {
+        val s = svc.state
         val srcDir = target?.srcDir?.ifBlank { null } ?: s.srcDir
         if (srcDir.isNotBlank()) {
             args.addAll(listOf("--src", srcDir))
+        } else {
+            val base = project.basePath
+            if (!base.isNullOrBlank()) {
+                val hasRc = File(base, ".docsyncrc.yaml").isFile || File(base, ".docsyncrc.yml").isFile
+                if (!hasRc) {
+                    args.addAll(listOf("--src", base))
+                }
+            }
         }
-        if (s.specPath.isNotBlank()) {
-            args.addAll(listOf("--spec", s.specPath))
-        } else if (s.specUrl.isNotBlank()) {
-            args.addAll(listOf("--spec-url", s.specUrl))
-        } else if (s.apifoxProjectId.isNotBlank()) {
-            args.addAll(listOf("--apifox-project", s.apifoxProjectId))
+
+        val sourceType = svc.effectiveDocSourceType()
+        when (sourceType) {
+            "spec" -> if (s.specPath.isNotBlank()) {
+                args.addAll(listOf("--spec", s.specPath))
+            }
+            "spec_url" -> if (s.specUrl.isNotBlank()) {
+                args.addAll(listOf("--spec-url", s.specUrl))
+            }
+            "apifox" -> if (s.apifoxProjectId.isNotBlank()) {
+                args.addAll(listOf("--apifox-project", s.apifoxProjectId))
+            }
+            "config" -> {
+                // Use .docsyncrc.yaml without overriding doc source
+            }
         }
+
         if (syncApifox && s.apifoxProjectId.isNotBlank() && !args.contains("--apifox-project")) {
             args.addAll(listOf("--apifox-project", s.apifoxProjectId))
         }
         val moduleId = target?.apifoxModuleId?.ifBlank { null } ?: s.apifoxModuleId
-        if (moduleId.isNotBlank()) {
+        if (moduleId.isNotBlank() && (sourceType == "apifox" || syncApifox)) {
             args.addAll(listOf("--apifox-module", moduleId))
         }
-        if (s.apifoxBaseUrl.isNotBlank()) {
+        if (s.apifoxBaseUrl.isNotBlank() && (sourceType == "apifox" || syncApifox)) {
             args.addAll(listOf("--apifox-base-url", s.apifoxBaseUrl))
         }
         if (s.uiLang.isNotBlank() && s.uiLang != "auto") {

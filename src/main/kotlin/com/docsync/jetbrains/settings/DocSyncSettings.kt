@@ -39,6 +39,7 @@ class DocSyncSettings(private val project: Project) : PersistentStateComponent<D
     data class State(
         var cliPath: String = "docsync",
         var srcDir: String = "",
+        var docSourceType: String = "", // "", "apifox", "spec", "spec_url", "config"
         var specPath: String = "",
         var specUrl: String = "",
         var apifoxProjectId: String = "",
@@ -48,6 +49,19 @@ class DocSyncSettings(private val project: Project) : PersistentStateComponent<D
         var uiLang: String = "auto",
         var moduleMappings: MutableList<ModuleMapping> = mutableListOf()
     )
+
+    fun effectiveDocSourceType(): String {
+        val explicit = myState.docSourceType.trim().lowercase()
+        if (explicit in listOf("apifox", "spec", "spec_url", "config")) {
+            return explicit
+        }
+        return when {
+            myState.apifoxProjectId.isNotBlank() -> "apifox"
+            myState.specPath.isNotBlank() -> "spec"
+            myState.specUrl.isNotBlank() -> "spec_url"
+            else -> "apifox"
+        }
+    }
 
     private var myState = State()
 
