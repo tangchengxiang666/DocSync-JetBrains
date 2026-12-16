@@ -108,7 +108,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
     private val visibleRows = mutableListOf<EndpointRow>()
 
     private val summaryLabel = JBLabel("尚未扫描 — 点击「全量扫描」或「增量扫描」加载接口比对清单")
-    private val severityFilterBox = ComboBox(arrayOf("全部 (All)", "BREAKING", "WARNING", "ZOMBIE"))
+    private val severityFilterBox = ComboBox(arrayOf("全部", "破坏性 (BREAKING)", "警告 (WARNING)", "僵尸接口 (ZOMBIE)"))
     private val moduleScopeBox = ComboBox<String>()
     private val searchField = JBTextField(18).apply {
         emptyText.text = "搜索接口路径或方法..."
@@ -369,10 +369,87 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         renderSelectedDetail()
     }
 
+    private fun useChineseUi(): Boolean {
+        val lang = DocSyncSettings.getInstance(project).state.uiLang.trim().lowercase()
+        return when (lang) {
+            "zh" -> true
+            "en" -> false
+            else -> java.util.Locale.getDefault().language.equals("zh", ignoreCase = true)
+        }
+    }
+
+    private fun localizeSeverity(sev: String): String {
+        val up = sev.uppercase()
+        if (!useChineseUi()) return up
+        return when (up) {
+            "BREAKING" -> "破坏性"
+            "WARNING" -> "警告"
+            "ZOMBIE" -> "僵尸接口"
+            "SYNCED" -> "已同步"
+            else -> up
+        }
+    }
+
+    private fun localizeChangeType(changeType: String): String {
+        if (!useChineseUi()) return changeType
+        return when (changeType.lowercase()) {
+            "added" -> "新增字段"
+            "removed" -> "移除字段"
+            "type_changed" -> "类型变更"
+            "required_changed" -> "必填变更"
+            "missing_in_doc" -> "文档缺失"
+            "missing_in_code" -> "代码已删"
+            "path_param_name" -> "路径参数差异"
+            else -> changeType
+        }
+    }
+
+    private fun localizeDriftMessage(item: com.docsync.jetbrains.cli.DriftItem): String {
+        if (!useChineseUi()) return item.message
+        val msg = item.message
+        return when (item.changeType.lowercase()) {
+            "type_changed" -> {
+                if (item.oldType.isNotBlank() || item.newType.isNotBlank()) {
+                    "类型变更：${item.oldType} → ${item.newType}"
+                } else {
+                    msg.replace("type changed", "类型变更", ignoreCase = true)
+                }
+            }
+            "added" -> {
+                when {
+                    msg.contains("required", ignoreCase = true) -> "代码新增必填字段，文档缺失"
+                    msg.contains("missing in doc", ignoreCase = true) -> "代码新增，文档缺失"
+                    else -> "代码新增字段，文档未记录"
+                }
+            }
+            "removed" -> {
+                when {
+                    msg.contains("removed from code", ignoreCase = true) -> "代码中已移除（文档仍保留）"
+                    else -> "文档存在但代码中已移除"
+                }
+            }
+            "required_changed" -> {
+                when {
+                    msg.contains("optional -> required", ignoreCase = true) ||
+                        msg.contains("false -> true", ignoreCase = true) -> "必填性变更：可选 → 必填"
+                    msg.contains("required -> optional", ignoreCase = true) ||
+                        msg.contains("true -> false", ignoreCase = true) -> "必填性变更：必填 → 可选"
+                    else -> msg.replace("required changed", "必填性变更", ignoreCase = true)
+                }
+            }
+            "missing_in_doc" -> "代码中存在此接口，文档中缺失"
+            "missing_in_code" -> "文档中存在此接口，代码中未找到（疑似僵尸接口）"
+            "path_param_name" -> msg.replace("path param name changed", "路径参数名不一致", ignoreCase = true)
+            else -> msg
+        }
+    }
+
     private fun updateSummary(scopeTag: String = "") {
         val r = currentReport ?: return
         summaryLabel.text = if (r.driftedEndpoints == 0) {
             "✓ 已扫描 ${r.checkedEndpoints} 个接口$scopeTag，全部与文档一致！"
+        } else if (useChineseUi()) {
+            "已扫描 ${r.checkedEndpoints} 个接口$scopeTag · 漂移 ${r.driftedEndpoints} 个（破坏性: ${r.breakingCount} | 警告: ${r.warningCount} | 僵尸: ${r.zombieCount}）"
         } else {
             "已扫描 ${r.checkedEndpoints} 个接口$scopeTag · 漂移 ${r.driftedEndpoints} 个（Breaking: ${r.breakingCount} | Warning: ${r.warningCount} | Zombie: ${r.zombieCount}）"
         }
@@ -403,23 +480,18 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             return
         }
         val ep = row.drift
-        detailTitleLabel.text = "${ep.method} ${ep.path}  [${ep.severity}]  (${ep.items.size} 处差异)"
+        detailTitleLabel.text = "${ep.method} ${ep.path}  [${localizeSeverity(if (row.synced) "SYNCED" else ep.severity)}]  (${ep.items.size} 处差异)"
         detailSyncOneBtn.isEnabled = !ep.isZombie
         detailPreviewOneBtn.isEnabled = !ep.isZombie
 
         detailTableModel.rowCount = 0
         for (item in ep.items) {
-            val typeInfo = if (item.oldType.isNotBlank() || item.newType.isNotBlank()) {
-                " (${item.oldType} -> ${item.newType})"
-            } else {
-                ""
-            }
             detailTableModel.addRow(
                 arrayOf(
-                    item.severity,
-                    item.changeType,
+                    localizeSeverity(item.severity),
+                    localizeChangeType(item.changeType),
                     item.path.ifBlank { "-" },
-                    item.message + typeInfo
+                    localizeDriftMessage(item)
                 )
             )
         }
@@ -578,7 +650,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             val row = visibleRows[rowIndex]
             return when (columnIndex) {
                 0 -> row.selected && !row.drift.isZombie
-                1 -> if (row.synced) "SYNCED" else row.drift.severity
+                1 -> localizeSeverity(if (row.synced) "SYNCED" else row.drift.severity)
                 2 -> row.drift.method
                 3 -> row.drift.path
                 4 -> if (row.synced) "已同步" else "${row.drift.items.size} 项"
@@ -610,10 +682,10 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             val c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column)
             if (!isSelected) {
                 foreground = when (value?.toString()?.uppercase()) {
-                    "BREAKING" -> JBColor(Color(0xC62828), Color(0xFF6B68))
-                    "WARNING" -> JBColor(Color(0xB26A00), Color(0xFFC66D))
-                    "SYNCED" -> JBColor(Color(0x2E7D32), Color(0x6AAB73))
-                    "ZOMBIE" -> JBColor.GRAY
+                    "BREAKING", "破坏性" -> JBColor(Color(0xC62828), Color(0xFF6B68))
+                    "WARNING", "警告" -> JBColor(Color(0xB26A00), Color(0xFFC66D))
+                    "SYNCED", "已同步" -> JBColor(Color(0x2E7D32), Color(0x6AAB73))
+                    "ZOMBIE", "僵尸接口" -> JBColor.GRAY
                     else -> table?.foreground ?: JBColor.foreground()
                 }
             }
