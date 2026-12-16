@@ -8,15 +8,15 @@ import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.Messages
-import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBPasswordField
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextArea
 import com.intellij.ui.components.JBTextField
+import com.intellij.ui.dsl.builder.AlignX
+import com.intellij.ui.dsl.builder.RowsRange
+import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.table.JBTable
-import com.intellij.util.ui.FormBuilder
 import java.awt.BorderLayout
-import java.awt.CardLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
@@ -48,8 +48,6 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
     private val cliPathField = JBTextField()
     private val srcDirField = JBTextField()
     private val docSourceTypeBox = ComboBox(DocSourceOption.entries.toTypedArray())
-    private val docSourceCardLayout = CardLayout()
-    private val docSourceCards = JPanel(docSourceCardLayout)
 
     private val specPathField = JBTextField()
     private val specUrlField = JBTextField()
@@ -59,6 +57,11 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
     private val apifoxBaseUrlField = JBTextField()
     private val apifoxTokenField = JBPasswordField()
     private val uiLangBox = ComboBox(arrayOf("auto", "zh", "en"))
+
+    private lateinit var apifoxRows: RowsRange
+    private lateinit var specRows: RowsRange
+    private lateinit var specUrlRows: RowsRange
+    private lateinit var configRows: RowsRange
 
     private val mappingTableModel = object : DefaultTableModel(
         arrayOf("IDEA 模块名 / 目录前缀", "Apifox Module ID", "Apifox Folder ID", "源码目录覆盖（可选）"),
@@ -75,7 +78,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
     private val mcpPreviewArea = JBTextArea().apply {
         isEditable = false
         font = Font(Font.MONOSPACED, Font.PLAIN, 12)
-        rows = 10
+        rows = 9
     }
 
     override fun getDisplayName(): String = "DocSync"
@@ -87,81 +90,118 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         } else {
             "默认当前打开的项目根目录"
         }
+        specPathField.emptyText.text = "例如：./openapi.yaml 或 docs/swagger.json"
+        specUrlField.emptyText.text = "例如：http://localhost:8080/v3/api-docs"
+        apifoxProjectField.emptyText.text = "在 Apifox 项目设置中查看（纯数字 ID）"
+        apifoxModuleField.emptyText.text = "留空则使用默认模块"
+        apifoxFolderField.emptyText.text = "留空则同步到根目录"
+        apifoxBaseUrlField.emptyText.text = "默认 https://api.apifox.com（私有化部署时填写）"
 
-        val testBtn = JButton("测试 CLI").apply {
-            addActionListener {
-                val res = DocSyncCliRunner.checkVersion(project, cliPathField.text.trim())
-                if (res.exitCode == 0) {
-                    Messages.showInfoMessage(project, res.stdout.ifBlank { "OK" }, "DocSync CLI")
-                } else {
-                    val choice = Messages.showYesNoDialog(
-                        project,
-                        "无法执行 docsync CLI：\n${res.stderr.ifBlank { res.stdout }}\n\n是否立即自动下载并安装最新 DocSync CLI？",
-                        "DocSync CLI 未就绪",
-                        "一键自动安装",
-                        "取消",
-                        Messages.getQuestionIcon()
-                    )
-                    if (choice == Messages.YES) {
-                        triggerCliInstall()
+        val mappingPanel = createMappingPanel()
+        val mcpPanel = createMcpPanel()
+
+        val rootPanel = panel {
+            group("基础环境") {
+                row("DocSync CLI 路径：") {
+                    cell(cliPathField)
+                        .align(AlignX.FILL)
+                        .resizableColumn()
+                    button("测试 CLI") { testCli() }
+                    button("一键安装 / 更新 CLI") { triggerCliInstall() }
+                }.rowComment("默认 docsync（自动查 PATH 及 ~/.local/bin/docsync）；已是最新版本时点击安装会自动跳过")
+
+                row("源码目录：") {
+                    cell(srcDirField).align(AlignX.FILL)
+                }.rowComment("留空时优先读取项目 .docsyncrc.yaml 中的 src，若无配置文件则自动使用当前 IDEA 打开的项目根目录")
+
+                row("输出语言：") {
+                    cell(uiLangBox)
+                }.rowComment("CLI 报告与提示语言（auto 自动跟随系统语言）")
+            }
+
+            group("目标文档源") {
+                row("文档源类型：") {
+                    cell(docSourceTypeBox).align(AlignX.FILL)
+                }
+
+                apifoxRows = rowsRange {
+                    row("Apifox 项目 ID：") {
+                        cell(apifoxProjectField).align(AlignX.FILL)
+                    }
+                    row("默认模块 ID（可选）：") {
+                        cell(apifoxModuleField).align(AlignX.FILL)
+                    }
+                    row("默认目录 ID（可选）：") {
+                        cell(apifoxFolderField).align(AlignX.FILL)
+                    }
+                    row("Base URL（可选）：") {
+                        cell(apifoxBaseUrlField).align(AlignX.FILL)
+                    }
+                    row("Access Token：") {
+                        cell(apifoxTokenField).align(AlignX.FILL)
+                    }.rowComment("留空时自动读取环境变量 APIFOX_ACCESS_TOKEN；填写后通过 JetBrains PasswordSafe 加密存储")
+                }
+
+                specRows = rowsRange {
+                    row("OpenAPI 文件路径：") {
+                        cell(specPathField).align(AlignX.FILL)
+                    }.rowComment("支持 OpenAPI 3.0 JSON 或 YAML 文件（相对路径基于当前 IDEA 项目根目录）")
+                }
+
+                specUrlRows = rowsRange {
+                    row("Swagger / OpenAPI URL：") {
+                        cell(specUrlField).align(AlignX.FILL)
+                    }.rowComment("支持 SpringDoc / Swagger 在线 JSON 或 YAML 地址")
+                }
+
+                configRows = rowsRange {
+                    row {
+                        comment("将直接使用当前项目根目录的 <code>.docsyncrc.yaml</code> 中的文档源配置，无需在此重复填写。")
                     }
                 }
             }
-        }
-        val installBtn = JButton("一键安装 / 更新 CLI").apply {
-            addActionListener { triggerCliInstall() }
-        }
-        val cliButtons = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0)).apply {
-            add(testBtn)
-            add(installBtn)
-        }
-        val cliRow = JPanel(BorderLayout(8, 0)).apply {
-            add(cliPathField, BorderLayout.CENTER)
-            add(cliButtons, BorderLayout.EAST)
-        }
 
-        // Dynamic cards for 3-in-1 doc source
-        val apifoxCard = FormBuilder.createFormBuilder()
-            .addLabeledComponent("Apifox 项目 ID：", apifoxProjectField, 1, false)
-            .addLabeledComponent("默认 Apifox 模块 ID（多模块可选）：", apifoxModuleField, 1, false)
-            .addLabeledComponent("默认 Apifox 目标目录 ID（可选）：", apifoxFolderField, 1, false)
-            .addLabeledComponent("Apifox Base URL（私有化可选）：", apifoxBaseUrlField, 1, false)
-            .addLabeledComponent("Apifox Access Token（安全加密存储）：", apifoxTokenField, 1, false)
-            .addTooltip("留空时自动读取系统环境变量 APIFOX_ACCESS_TOKEN；填写后通过 JetBrains PasswordSafe 加密存储")
-            .panel
+            val hasMappings = DocSyncSettings.getInstance(project).state.moduleMappings.isNotEmpty()
+            collapsibleGroup("Spring Cloud / 多模块映射（可选）") {
+                row {
+                    comment("点击 Controller 图标同步时，自动匹配所属 IDEA 模块名或子目录前缀，将接口同步到对应的 Apifox 模块与目录；未命中时回退上方默认配置。")
+                }
+                row {
+                    cell(mappingPanel).align(AlignX.FILL)
+                }
+            }.apply {
+                expanded = hasMappings
+            }
 
-        specPathField.emptyText.text = "例如：./openapi.yaml 或 docs/swagger.json"
-        val specCard = FormBuilder.createFormBuilder()
-            .addLabeledComponent("本地 OpenAPI 文件路径：", specPathField, 1, false)
-            .addTooltip("支持 OpenAPI 3.0 JSON 或 YAML 文件（相对路径基于当前 IDEA 项目根目录）")
-            .panel
-
-        specUrlField.emptyText.text = "例如：http://localhost:8080/v3/api-docs"
-        val specUrlCard = FormBuilder.createFormBuilder()
-            .addLabeledComponent("远程 Swagger / OpenAPI URL：", specUrlField, 1, false)
-            .addTooltip("支持 SpringDoc / Swagger 在线 JSON 或 YAML 地址")
-            .panel
-
-        val configCard = FormBuilder.createFormBuilder()
-            .addComponent(
-                JBLabel("将直接使用当前项目根目录的 .docsyncrc.yaml 中的文档源配置，无需在此重复填写。"),
-                4
-            )
-            .panel
-
-        docSourceCards.add(apifoxCard, DocSourceOption.APIFOX.key)
-        docSourceCards.add(specCard, DocSourceOption.SPEC.key)
-        docSourceCards.add(specUrlCard, DocSourceOption.SPEC_URL.key)
-        docSourceCards.add(configCard, DocSourceOption.CONFIG.key)
-
-        docSourceTypeBox.addActionListener {
-            val opt = docSourceTypeBox.selectedItem as? DocSourceOption ?: DocSourceOption.APIFOX
-            docSourceCardLayout.show(docSourceCards, opt.key)
-            docSourceCards.revalidate()
-            docSourceCards.repaint()
+            collapsibleGroup("AI / MCP 快捷接入（供 Cursor / Claude / Codex 使用）") {
+                row {
+                    comment("IDEA 插件直接调用 CLI，无需内置运行 MCP；下方提供标准配置片段供 AI 编程工具调用 <code>docsync mcp</code>（不写入明文 Token）。")
+                }
+                row {
+                    cell(mcpPanel).align(AlignX.FILL)
+                }
+            }.apply {
+                expanded = false
+            }
         }
 
-        // Multi-module mapping panel
+        docSourceTypeBox.addActionListener { updateDocSourceVisibility() }
+
+        reset()
+        return JBScrollPane(rootPanel).apply {
+            border = null
+        }
+    }
+
+    private fun updateDocSourceVisibility() {
+        val opt = docSourceTypeBox.selectedItem as? DocSourceOption ?: DocSourceOption.APIFOX
+        apifoxRows.visible(opt == DocSourceOption.APIFOX)
+        specRows.visible(opt == DocSourceOption.SPEC)
+        specUrlRows.visible(opt == DocSourceOption.SPEC_URL)
+        configRows.visible(opt == DocSourceOption.CONFIG)
+    }
+
+    private fun createMappingPanel(): JPanel {
         val addRowBtn = JButton("+ 添加映射").apply {
             addActionListener {
                 mappingTableModel.addRow(arrayOf("", "", "", ""))
@@ -201,19 +241,20 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
                 }
             }
         }
-        val mappingToolbar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
+        val toolbar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
             add(addRowBtn)
             add(removeRowBtn)
             add(importModulesBtn)
         }
-        val mappingPanel = JPanel(BorderLayout(0, 6)).apply {
-            add(mappingToolbar, BorderLayout.NORTH)
+        return JPanel(BorderLayout(0, 6)).apply {
+            add(toolbar, BorderLayout.NORTH)
             add(JBScrollPane(mappingTable).apply {
-                preferredSize = Dimension(640, 140)
+                preferredSize = Dimension(640, 150)
             }, BorderLayout.CENTER)
         }
+    }
 
-        // MCP quick setup panel
+    private fun createMcpPanel(): JPanel {
         val copyMcpBtn = JButton("复制 MCP JSON").apply {
             addActionListener {
                 val json = buildMcpSnippet()
@@ -232,41 +273,35 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         val refreshMcpBtn = JButton("刷新预览").apply {
             addActionListener { mcpPreviewArea.text = buildMcpSnippet() }
         }
-        val mcpToolbar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
+        val toolbar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
             add(copyMcpBtn)
             add(writeCursorMcpBtn)
             add(refreshMcpBtn)
         }
-        val mcpPanel = JPanel(BorderLayout(0, 6)).apply {
-            add(mcpToolbar, BorderLayout.NORTH)
+        return JPanel(BorderLayout(0, 6)).apply {
+            add(toolbar, BorderLayout.NORTH)
             add(JBScrollPane(mcpPreviewArea).apply {
                 preferredSize = Dimension(640, 145)
             }, BorderLayout.CENTER)
         }
+    }
 
-        val form = FormBuilder.createFormBuilder()
-            .addLabeledComponent("DocSync CLI 路径：", cliRow, 1, false)
-            .addTooltip("默认 docsync（自动查 PATH 及 ~/.local/bin/docsync）；已是最新版本时点击安装会自动跳过")
-            .addLabeledComponent("源码目录（留空默认当前打开项目）：", srcDirField, 1, false)
-            .addTooltip("留空时优先读取项目 .docsyncrc.yaml 中的 src，若无配置文件则自动使用当前 IDEA 打开的项目根目录")
-            .addSeparator()
-            .addLabeledComponent("目标文档源：", docSourceTypeBox, 1, false)
-            .addComponent(docSourceCards, 6)
-            .addLabeledComponent("输出语言 (--ui-lang)：", uiLangBox, 1, false)
-            .addSeparator()
-            .addComponent(JBLabel("Spring Cloud / 多模块映射（可选，未命中时回退上方默认配置）："), 6)
-            .addComponent(mappingPanel, 4)
-            .addTooltip("点击 Controller 图标同步时，自动匹配当前文件所属的 IDEA 模块名或子目录前缀，将接口同步到对应 Apifox 模块与目录")
-            .addSeparator()
-            .addComponent(JBLabel("AI / MCP 快捷接入（供 Cursor / Claude / Codex 调用 docsync mcp）："), 6)
-            .addComponent(mcpPanel, 4)
-            .addTooltip("IDEA 插件直接调用 CLI 无需内置 MCP；此片段使用环境变量占位符，不会明文写入 Token")
-            .addComponentFillVertically(JPanel(), 0)
-            .panel
-
-        reset()
-        return JBScrollPane(form).apply {
-            border = null
+    private fun testCli() {
+        val res = DocSyncCliRunner.checkVersion(project, cliPathField.text.trim())
+        if (res.exitCode == 0) {
+            Messages.showInfoMessage(project, res.stdout.ifBlank { "OK" }, "DocSync CLI")
+        } else {
+            val choice = Messages.showYesNoDialog(
+                project,
+                "无法执行 docsync CLI：\n${res.stderr.ifBlank { res.stdout }}\n\n是否立即自动下载并安装最新 DocSync CLI？",
+                "DocSync CLI 未就绪",
+                "一键自动安装",
+                "取消",
+                Messages.getQuestionIcon()
+            )
+            if (choice == Messages.YES) {
+                triggerCliInstall()
+            }
         }
     }
 
@@ -399,7 +434,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         srcDirField.text = s.srcDir
         val opt = DocSourceOption.fromKey(svc.effectiveDocSourceType())
         docSourceTypeBox.selectedItem = opt
-        docSourceCardLayout.show(docSourceCards, opt.key)
+        updateDocSourceVisibility()
         specPathField.text = s.specPath
         specUrlField.text = s.specUrl
         apifoxProjectField.text = s.apifoxProjectId
