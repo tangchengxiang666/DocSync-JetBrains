@@ -2,7 +2,6 @@ package com.docsync.jetbrains.settings
 
 import com.docsync.jetbrains.cli.DocSyncCliInstaller
 import com.docsync.jetbrains.cli.DocSyncCliRunner
-import com.docsync.jetbrains.ui.ApifoxFolderPickerDialog
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.options.Configurable
@@ -97,7 +96,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         specUrlField.emptyText.text = "例如：http://localhost:8080/v3/api-docs"
         apifoxProjectField.emptyText.text = "在 Apifox 项目设置中查看（纯数字 ID）"
         apifoxModuleField.emptyText.text = "留空则使用默认模块"
-        apifoxFolderField.emptyText.text = "留空同步到根目录，或点击右侧「选择目录」从 Apifox 拉取/新建"
+        apifoxFolderField.emptyText.text = "留空同步到根目录；支持填目录路径（如 社区管理/评论）或数字 Folder ID"
         apifoxBaseUrlField.emptyText.text = "默认 https://api.apifox.com（私有化部署时填写）"
 
         val mappingPanel = createMappingPanel()
@@ -139,11 +138,8 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
                         cell(apifoxModuleField).align(AlignX.FILL)
                     }
                     row("默认目录（可选）：") {
-                        cell(apifoxFolderField)
-                            .align(AlignX.FILL)
-                            .resizableColumn()
-                        button("📂 选择目录...") { pickDefaultApifoxFolder() }
-                    }.rowComment("支持从 Apifox 在线拉取目录树点选、新建多级目录（如 老人端/体检记录），或填数字 Folder ID")
+                        cell(apifoxFolderField).align(AlignX.FILL)
+                    }.rowComment("支持直接填写中文目录路径（如 社区管理/评论，不存在时 Apifox 自动创建）或数字 Folder ID")
                     row("Base URL（可选）：") {
                         cell(apifoxBaseUrlField).align(AlignX.FILL)
                     }
@@ -268,15 +264,11 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
                 }
             }
         }
-        val pickFolderForRowBtn = JButton("📂 为选中行选 Apifox 目录...").apply {
-            addActionListener { pickFolderForSelectedMappingRows() }
-        }
         val toolbar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
             add(addRowBtn)
             add(removeRowBtn)
             add(clearRowsBtn)
             add(importModulesBtn)
-            add(pickFolderForRowBtn)
         }
         return JPanel(BorderLayout(0, 6)).apply {
             add(toolbar, BorderLayout.NORTH)
@@ -315,63 +307,6 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
             add(JBScrollPane(mcpPreviewArea).apply {
                 preferredSize = Dimension(640, 145)
             }, BorderLayout.CENTER)
-        }
-    }
-
-    private fun pickDefaultApifoxFolder() {
-        val pid = apifoxProjectField.text.trim()
-        if (pid.isBlank()) {
-            Messages.showWarningDialog(project, "请先填写 Apifox 项目 ID。", "提示")
-            return
-        }
-        val dialog = ApifoxFolderPickerDialog(
-            project = project,
-            projectId = pid,
-            initialModuleId = apifoxModuleField.text.trim(),
-            baseUrl = apifoxBaseUrlField.text.trim(),
-            tokenOverride = String(apifoxTokenField.password).trim(),
-            initialSelectedFolder = apifoxFolderField.text.trim()
-        )
-        if (dialog.showAndGet()) {
-            apifoxFolderField.text = dialog.selectedFolderPath
-            if (dialog.selectedModuleId.isNotBlank()) {
-                apifoxModuleField.text = dialog.selectedModuleId
-            }
-        }
-    }
-
-    private fun pickFolderForSelectedMappingRows() {
-        stopEditing()
-        val rows = mappingTable.selectedRows
-        if (rows.isEmpty()) {
-            Messages.showInfoMessage(project, "请先在下方表格中选中至少一行模块映射。", "提示")
-            return
-        }
-        val pid = apifoxProjectField.text.trim()
-        if (pid.isBlank()) {
-            Messages.showWarningDialog(project, "请先在上方填写 Apifox 项目 ID。", "提示")
-            return
-        }
-        val firstRow = rows.first()
-        val rowModId = (mappingTableModel.getValueAt(firstRow, 1) as? String)?.trim().orEmpty()
-            .ifBlank { apifoxModuleField.text.trim() }
-        val rowFolder = (mappingTableModel.getValueAt(firstRow, 2) as? String)?.trim().orEmpty()
-
-        val dialog = ApifoxFolderPickerDialog(
-            project = project,
-            projectId = pid,
-            initialModuleId = rowModId,
-            baseUrl = apifoxBaseUrlField.text.trim(),
-            tokenOverride = String(apifoxTokenField.password).trim(),
-            initialSelectedFolder = rowFolder
-        )
-        if (dialog.showAndGet()) {
-            for (r in rows) {
-                mappingTableModel.setValueAt(dialog.selectedFolderPath, r, 2)
-                if (dialog.selectedModuleId.isNotBlank()) {
-                    mappingTableModel.setValueAt(dialog.selectedModuleId, r, 1)
-                }
-            }
         }
     }
 

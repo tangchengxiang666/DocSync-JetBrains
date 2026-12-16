@@ -2,7 +2,6 @@ package com.docsync.jetbrains.cli
 
 import com.docsync.jetbrains.settings.DocSyncSettings
 import com.docsync.jetbrains.settings.ResolvedTarget
-import com.google.gson.JsonParser
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.process.CapturingProcessHandler
 import com.intellij.openapi.project.Project
@@ -13,12 +12,6 @@ data class CliResult(
     val exitCode: Int,
     val stdout: String,
     val stderr: String
-)
-
-data class ApifoxFoldersResult(
-    val endpointFolders: List<String> = emptyList(),
-    val schemaFolders: List<String> = emptyList(),
-    val error: String? = null
 )
 
 object DocSyncCliRunner {
@@ -57,55 +50,6 @@ object DocSyncCliRunner {
             msg.contains("createprocess error=2 ") ||
             msg.contains("no such file or directory") ||
             (msg.contains("not found") && msg.contains("docsync"))
-    }
-
-    fun fetchApifoxFolders(
-        project: Project,
-        projectId: String,
-        moduleId: String = "",
-        baseUrl: String = "",
-        tokenOverride: String = ""
-    ): ApifoxFoldersResult {
-        val svc = DocSyncSettings.getInstance(project)
-        val s = svc.state
-        val pid = projectId.trim().ifBlank { s.apifoxProjectId.trim() }
-        if (pid.isBlank()) {
-            return ApifoxFoldersResult(error = "请先填写 Apifox 项目 ID")
-        }
-        val args = mutableListOf("apifox-folders", "--apifox-project", pid)
-        val mid = moduleId.trim()
-        if (mid.isNotBlank() && mid.all { it.isDigit() }) {
-            args.addAll(listOf("--apifox-module", mid))
-        }
-        val bu = baseUrl.trim().ifBlank { s.apifoxBaseUrl.trim() }
-        if (bu.isNotBlank()) {
-            args.addAll(listOf("--apifox-base-url", bu))
-        }
-        val tok = tokenOverride.trim().ifBlank { svc.getApifoxToken() }
-        val env = if (tok.isNotBlank()) mapOf("APIFOX_ACCESS_TOKEN" to tok) else emptyMap()
-        val res = exec(project, s.cliPath, args, env)
-        if (res.exitCode != 0) {
-            return ApifoxFoldersResult(error = res.stderr.ifBlank { res.stdout }.ifBlank { "拉取目录失败（退出码 ${res.exitCode}）" })
-        }
-        return parseFoldersJson(res.stdout)
-    }
-
-    private fun parseFoldersJson(raw: String): ApifoxFoldersResult {
-        val start = raw.indexOf('{')
-        val end = raw.lastIndexOf('}')
-        if (start < 0 || end <= start) {
-            return ApifoxFoldersResult(error = "无法解析 Apifox 目录响应")
-        }
-        return try {
-            val root = JsonParser.parseString(raw.substring(start, end + 1)).asJsonObject
-            val ep = mutableListOf<String>()
-            root.getAsJsonArray("endpointFolders")?.forEach { if (!it.isJsonNull) ep.add(it.asString) }
-            val sc = mutableListOf<String>()
-            root.getAsJsonArray("schemaFolders")?.forEach { if (!it.isJsonNull) sc.add(it.asString) }
-            ApifoxFoldersResult(endpointFolders = ep, schemaFolders = sc)
-        } catch (e: Exception) {
-            ApifoxFoldersResult(error = "解析目录 JSON 失败：${e.message}")
-        }
     }
 
     fun checkVersion(project: Project, cliPath: String): CliResult {
