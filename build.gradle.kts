@@ -20,7 +20,6 @@ dependencies {
     intellijPlatform {
         intellijIdeaCommunity("2024.1.7")
         bundledPlugin("com.intellij.java")
-        instrumentationTools()
     }
 }
 

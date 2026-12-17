@@ -164,6 +164,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
     private val detailCopyPathBtn = JButton("📋 复制路径").apply { isEnabled = false }
     private val detailSyncOneBtn = JButton("⚡ 同步此接口").apply { isEnabled = false }
     private val detailPreviewOneBtn = JButton("📄 预览补丁").apply { isEnabled = false }
+    private val detailDiffBtn = JButton("⇔ 左右对比差异").apply { isEnabled = false }
     private val detailTableModel = object : DefaultTableModel(
         arrayOf("级别", "变更类型", "字段 / 位置", "变更说明"),
         0
@@ -242,6 +243,10 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         detailPreviewOneBtn.addActionListener {
             val row = selectedVisibleRow() ?: return@addActionListener
             previewEndpoints(listOf(row.drift.key), row.drift.key)
+        }
+        detailDiffBtn.addActionListener {
+            val row = selectedVisibleRow() ?: return@addActionListener
+            EndpointDiffViewer.show(project, row.drift, row.target ?: resolveSelectedScopeTarget())
         }
 
         endpointTable.addMouseListener(object : MouseAdapter() {
@@ -387,6 +392,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             val rightBtns = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 2)).apply {
                 add(detailJumpBtn)
                 add(detailCopyPathBtn)
+                add(detailDiffBtn)
                 add(detailPreviewOneBtn)
                 add(detailSyncOneBtn)
             }
@@ -827,6 +833,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         detailCopyPathBtn.isEnabled = true
         detailSyncOneBtn.isEnabled = !ep.isZombie
         detailPreviewOneBtn.isEnabled = !ep.isZombie
+        detailDiffBtn.isEnabled = true
 
         detailTableModel.rowCount = 0
         for (item in ep.items) {
@@ -848,6 +855,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         detailCopyPathBtn.isEnabled = false
         detailSyncOneBtn.isEnabled = false
         detailPreviewOneBtn.isEnabled = false
+        detailDiffBtn.isEnabled = false
         detailTableModel.rowCount = 0
     }
 
