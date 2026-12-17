@@ -1,29 +1,33 @@
-# DocSync for JetBrains (IntelliJ IDEA)
+# DocSync for JetBrains
 
-[DocSync](https://github.com/tangchengxiang666/DocSync) 的官方 IntelliJ IDEA 可视化插件。  
-在 Spring Boot Controller 接口方法左侧直接显示 **Gutter 图标**，支持点击一键同步单个接口到 Apifox、预览 OpenAPI 3.0.3 增量补丁（含字段说明与 `components.schemas` 共享数据模型）、检测接口漂移，并内置 **Spring Cloud 多模块映射**、**一键安装 CLI** 与 **MCP 快捷接入**。
+[![JetBrains Marketplace](https://img.shields.io/badge/JetBrains%20Marketplace-DocSync-000000?logo=jetbrains)](https://plugins.jetbrains.com/)
+[![Release](https://img.shields.io/github/v/release/tangchengxiang666/DocSync-JetBrains)](https://github.com/tangchengxiang666/DocSync-JetBrains/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-## 核心特性
+**[DocSync](https://github.com/tangchengxiang666/DocSync)** 官方 JetBrains 全家桶可视化插件（支持 **IntelliJ IDEA / GoLand / PyCharm / WebStorm 2024.1+**）。
 
-- **接口级 Gutter 图标**：自动识别 `@RestController` / `@Controller` 与 `@GetMapping` / `@PostMapping` / `@PutMapping` / `@DeleteMapping` / `@PatchMapping` / `@RequestMapping`
-- **一键单接口同步 / 预览补丁**：只生成与同步当前接口，绝不覆盖 Apifox 中未改动的接口
-- **Spring Cloud / 多模块映射**：在 `Settings → Tools → DocSync` 中支持一键导入项目模块，按 IDEA 模块名或子目录前缀分别映射到不同的 Apifox `moduleId` 与 `targetEndpointFolderId`（未命中时自动回退默认配置）
-- **可视化接口比对面板（ToolWindow）**：类似 `docsync ui` TUI 的原生可视化界面，左侧可勾选接口清单（支持按 `BREAKING` / `WARNING` / `ZOMBIE`、模块范围和关键字实时筛选），右侧查看结构化字段级漂移明细，支持批量预览补丁与一键增量同步到 Apifox
-- **一键自动安装 / 更新 DocSync CLI**：未安装 `docsync` 时，点击设置页按钮或错误通知按钮即可自动识别系统架构从 GitHub Releases 下载并安装到 `~/.local/bin`；若本机已安装且已是最新版本则自动跳过下载
-- **AI / MCP 快捷接入**：自动生成标准 `mcpServers` JSON 配置（使用环境变量占位符保护 Token），支持一键复制或写入项目 `.cursor/mcp.json`
-- **安全凭证存储**：Apifox Access Token 使用 JetBrains `PasswordSafe` 加密存储
-- **底部 ToolWindow**：一键全量扫描（`docsync check`）或 `git diff origin/main` 增量扫描
+无需启动后端服务，在 IDE 内直接检测代码与 OpenAPI / Swagger / Apifox 文档的字段级漂移，并一键安全同步回 Apifox。
+
+## 核心功能
+
+- **多语言行号 Gutter 图标**：在 Spring Boot (Java/Kotlin)、Gin (Go)、FastAPI (Python)、NestJS (TS) 接口定义旁点击绿色图标，一键同步单个接口、预览增量补丁或检测漂移
+- **可视化接口比对面板**：按 `BREAKING` / `WARNING` / `ZOMBIE` 与模块范围筛选，支持双击接口直达方法、双击字段穿透泛型直达 DTO/VO 源码
+- **多模块自动分组扫描与同步**：支持 Spring Cloud / Maven / Gradle 多模块映射，跨模块批量勾选同步时自动路由到对应的 Apifox Module ID 与目录
+- **保存时漂移提醒 & 增量扫描**：可自定义 `git diff` 基准分支（如 `origin/main`、`origin/dev`）与 Apifox 已有接口覆盖策略
+- **开箱即用**：内置 `docsync` CLI 一键安装/升级、版本防呆提示、Apifox Token 加密存储（`PasswordSafe`）及 MCP 一键配置
 
 ## 安装方式
 
-1. 前往 [GitHub Releases](https://github.com/tangchengxiang666/DocSync-JetBrains/releases) 的 **Assets** 中下载 `DocSync-JetBrains-x.y.z.zip`（不要下载 `Source code (zip)`）。
-2. 打开 IntelliJ IDEA（2024.1+）：`Settings → Plugins → ⚙️ → Install Plugin from Disk...`，选择下载的 `.zip` 并重启 IDE。
-3. 打开 `Settings → Tools → DocSync`：
-   - 若本机未安装 `docsync` CLI，点击 **一键安装 / 更新 CLI** 自动下载安装；
-   - 填写 Apifox Project ID 与 Access Token（多模块项目可点击 **一键导入项目模块** 配置各微服务对应的 Apifox Module ID / Folder ID）；
-   - 点击 **测试 CLI** 验证环境就绪。
+### 方式一：JetBrains Marketplace 安装（推荐）
+打开 IntelliJ IDEA / GoLand / PyCharm / WebStorm → `Settings → Plugins → Marketplace` → 搜索 **`DocSync`** → 点击 **Install**。
 
-## 兼容性
+### 方式二：离线包安装
+前往 [Releases](https://github.com/tangchengxiang666/DocSync-JetBrains/releases) 下载 `DocSync-JetBrains-x.y.z.zip`，在 IDE 中选择 `Settings → Plugins → ⚙️ → Install Plugin from Disk...` 安装。
 
-- IntelliJ IDEA 2024.1 及以上版本（`sinceBuild = 241`，无上限限制）
-- 推荐搭配 `docsync` CLI `v0.4.2+` 使用
+## 快速配置
+
+1. 打开 `Settings → Tools → DocSync`；
+2. 若本机未安装 CLI，点击 **一键安装 / 更新 CLI**（推荐搭配 `docsync v0.5.0+`）；
+3. 填写 OpenAPI 文件路径或 Apifox Project ID / Access Token，点击底部 **DocSync** 工具窗口开始扫描与同步。
+
+> 更多 CLI、CI/CD 与 MCP 详细文档请访问 **[DocSync 官网](https://docsync.tangchengxiang.win:8443)**。
