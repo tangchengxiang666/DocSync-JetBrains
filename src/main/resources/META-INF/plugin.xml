@@ -28,6 +28,8 @@
                 language=""
                 implementationClass="com.docsync.jetbrains.ui.MultiLangEndpointLineMarkerProvider"/>
 
+        <annotator language="" implementationClass="com.docsync.jetbrains.ui.DocSyncDriftAnnotator"/>
+
         <editorNotificationProvider
                 implementation="com.docsync.jetbrains.spring.DocSyncDriftBannerProvider"/>
 
