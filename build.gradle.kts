@@ -21,6 +21,7 @@ dependencies {
         intellijIdeaCommunity("2024.1.7")
         bundledPlugin("com.intellij.java")
     }
+    testImplementation("junit:junit:4.13.2")
 }
 
 kotlin {
