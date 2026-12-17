@@ -4,9 +4,11 @@ import com.docsync.jetbrains.cli.DocSyncCliRunner
 import com.docsync.jetbrains.cli.DriftReport
 import com.docsync.jetbrains.cli.DriftReportParser
 import com.docsync.jetbrains.cli.EndpointDrift
+import com.docsync.jetbrains.http.DocSyncHttpScratchOpener
 import com.docsync.jetbrains.settings.DocSyncIgnoreWriter
 import com.docsync.jetbrains.settings.DocSyncSettings
 import com.docsync.jetbrains.settings.ResolvedTarget
+import com.intellij.icons.AllIcons
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
@@ -20,6 +22,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ToolWindowManager
@@ -66,7 +69,13 @@ class DocSyncToolWindowFactory : ToolWindowFactory {
         outputAreas[project] = logArea
 
         val boardPanel = DriftBoardPanel(project)
+        boardPanels[project] = boardPanel
         val logPanel = createLogPanel(logArea)
+
+        Disposer.register(toolWindow.disposable) {
+            outputAreas.remove(project)
+            boardPanels.remove(project)
+        }
 
         val cf = ContentFactory.getInstance()
         val boardContent = cf.createContent(boardPanel, "接口比对", false)
@@ -88,8 +97,31 @@ class DocSyncToolWindowFactory : ToolWindowFactory {
         }
     }
 
+    data class ReportRowData(
+        val drift: EndpointDrift,
+        val moduleName: String = "",
+        val target: ResolvedTarget? = null
+    )
+
     companion object {
         private val outputAreas = ConcurrentHashMap<Project, JBTextArea>()
+        private val boardPanels = ConcurrentHashMap<Project, DriftBoardPanel>()
+
+        fun showReport(
+            project: Project,
+            report: DriftReport,
+            rows: List<ReportRowData>,
+            scopeTag: String = ""
+        ) {
+            val tw = ToolWindowManager.getInstance(project).getToolWindow("DocSync")
+            tw?.show {
+                val boardContent = tw.contentManager.findContent("接口比对")
+                if (boardContent != null) {
+                    tw.contentManager.setSelectedContent(boardContent)
+                }
+                boardPanels[project]?.loadExternalReport(report, rows, scopeTag)
+            }
+        }
 
         fun showOutput(project: Project, text: String) {
             val tw = ToolWindowManager.getInstance(project).getToolWindow("DocSync")
@@ -127,9 +159,9 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         emptyText.text = "搜索接口路径或方法..."
     }
 
-    private val syncSelectedBtn = JButton("⚡ 同步已勾选 (0)")
-    private val previewSelectedBtn = JButton("📄 预览已勾选补丁")
-    private val toggleSelectAllBtn = JButton("☑ 全选")
+    private val syncSelectedBtn = JButton("同步已勾选 (0)", AllIcons.Actions.Upload)
+    private val previewSelectedBtn = JButton("预览已勾选补丁", AllIcons.Actions.Preview)
+    private val toggleSelectAllBtn = JButton("全选", AllIcons.Actions.Selectall)
 
     private val endpointTableModel = EndpointTableModel()
     private val endpointTable = JBTable(endpointTableModel).apply {
@@ -160,11 +192,11 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         font = font.deriveFont(Font.BOLD, 13f)
         toolTipText = "点击复制接口路径"
     }
-    private val detailJumpBtn = JButton("📍 跳转源码").apply { isEnabled = false }
-    private val detailCopyPathBtn = JButton("📋 复制路径").apply { isEnabled = false }
-    private val detailSyncOneBtn = JButton("⚡ 同步此接口").apply { isEnabled = false }
-    private val detailPreviewOneBtn = JButton("📄 预览补丁").apply { isEnabled = false }
-    private val detailDiffBtn = JButton("⇔ 左右对比差异").apply { isEnabled = false }
+    private val detailJumpBtn = JButton("跳转源码", AllIcons.Actions.EditSource).apply { isEnabled = false }
+    private val detailCopyPathBtn = JButton("复制路径", AllIcons.Actions.Copy).apply { isEnabled = false }
+    private val detailSyncOneBtn = JButton("同步此接口", AllIcons.Actions.Upload).apply { isEnabled = false }
+    private val detailPreviewOneBtn = JButton("预览补丁", AllIcons.Actions.Preview).apply { isEnabled = false }
+    private val detailDiffBtn = JButton("左右对比差异", AllIcons.Actions.Diff).apply { isEnabled = false }
     private val detailTableModel = object : DefaultTableModel(
         arrayOf("级别", "变更类型", "字段 / 位置", "变更说明"),
         0
@@ -189,10 +221,10 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
     init {
         refreshModuleScopeOptions()
 
-        val scanAllBtn = JButton("🔍 全量扫描").apply {
+        val scanAllBtn = JButton("全量扫描", AllIcons.Actions.Find).apply {
             addActionListener { runScan(gitDiffBase = null) }
         }
-        val scanDiffBtn = JButton("🔀 增量扫描 (git diff)").apply {
+        val scanDiffBtn = JButton("增量扫描 (git diff)", AllIcons.Vcs.Branch).apply {
             toolTipText = "对比设置中的增量扫描基准分支（默认 origin/main）"
             addActionListener {
                 val baseRef = DocSyncSettings.getInstance(project).state.gitDiffBase.trim().ifBlank { "origin/main" }
@@ -210,7 +242,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             endpointTableModel.fireTableDataChanged()
             updateSelectionButtons()
         }
-        val settingsBtn = JButton("⚙ 设置").apply {
+        val settingsBtn = JButton("设置", AllIcons.General.Settings).apply {
             addActionListener {
                 ShowSettingsUtil.getInstance().showSettingsDialog(project, "DocSync")
                 refreshModuleScopeOptions()
@@ -238,11 +270,11 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         })
         detailSyncOneBtn.addActionListener {
             val row = selectedVisibleRow() ?: return@addActionListener
-            syncEndpointsWithConfirm(listOf(row.drift.key))
+            syncEndpointsWithConfirm(listOf(row.drift.key), explicitTarget = row.target)
         }
         detailPreviewOneBtn.addActionListener {
             val row = selectedVisibleRow() ?: return@addActionListener
-            previewEndpoints(listOf(row.drift.key), row.drift.key)
+            previewEndpoints(listOf(row.drift.key), row.drift.key, explicitTarget = row.target)
         }
         detailDiffBtn.addActionListener {
             val row = selectedVisibleRow() ?: return@addActionListener
@@ -268,31 +300,43 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                 val rowIdx = endpointTable.rowAtPoint(e.point)
                 if (rowIdx < 0 || rowIdx >= visibleRows.size) return
                 endpointTable.setRowSelectionInterval(rowIdx, rowIdx)
-                val ep = visibleRows[rowIdx].drift
+                val epRow = visibleRows[rowIdx]
+                val ep = epRow.drift
                 val menu = JPopupMenu().apply {
                     if (!ep.isZombie) {
-                        add(JMenuItem("📍 跳转到接口声明").apply {
+                        add(JMenuItem("跳转到接口声明", AllIcons.Actions.EditSource).apply {
                             addActionListener { DocSyncSourceNavigator.navigateToEndpoint(project, ep) }
+                        })
+                        add(JMenuItem("生成 HTTP Client (.http) 调试请求", AllIcons.Actions.Execute).apply {
+                            addActionListener {
+                                DocSyncHttpScratchOpener.openForEndpoint(
+                                    project = project,
+                                    method = ep.method,
+                                    path = ep.path,
+                                    target = epRow.target ?: resolveSelectedScopeTarget(),
+                                    fileFilter = ep.sourceFile.ifBlank { null }
+                                )
+                            }
                         })
                         addSeparator()
                     }
-                    add(JMenuItem("📋 复制接口路径 (${ep.path})").apply {
+                    add(JMenuItem("复制接口路径 (${ep.path})", AllIcons.Actions.Copy).apply {
                         addActionListener { copyPathToClipboard(ep.path) }
                     })
-                    add(JMenuItem("📋 复制完整接口 (${ep.key})").apply {
+                    add(JMenuItem("复制完整接口 (${ep.key})", AllIcons.Actions.Copy).apply {
                         addActionListener { copyPathToClipboard(ep.key) }
                     })
                     if (!ep.isZombie) {
                         addSeparator()
-                        add(JMenuItem("📄 预览 OpenAPI 补丁").apply {
-                            addActionListener { previewEndpoints(listOf(ep.key), ep.key) }
+                        add(JMenuItem("预览 OpenAPI 补丁", AllIcons.Actions.Preview).apply {
+                            addActionListener { previewEndpoints(listOf(ep.key), ep.key, explicitTarget = epRow.target) }
                         })
-                        add(JMenuItem("⚡ 同步此接口到 Apifox").apply {
-                            addActionListener { syncEndpointsWithConfirm(listOf(ep.key)) }
+                        add(JMenuItem("同步此接口到 Apifox", AllIcons.Actions.Upload).apply {
+                            addActionListener { syncEndpointsWithConfirm(listOf(ep.key), explicitTarget = epRow.target) }
                         })
                     }
                     addSeparator()
-                    add(JMenuItem("🚫 忽略此接口（写入 .docsyncrc.yaml）").apply {
+                    add(JMenuItem("忽略此接口（写入 .docsyncrc.yaml）", AllIcons.Actions.Cancel).apply {
                         addActionListener { ignoreEndpoint(ep.key) }
                     })
                 }
@@ -322,19 +366,19 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                 val fieldPath = detailTableModel.getValueAt(detailIdx, 2)?.toString().orEmpty()
                 val leafField = fieldPath.substringAfterLast('.').removeSuffix("[]").trim()
                 val menu = JPopupMenu().apply {
-                    add(JMenuItem("📍 跳转到字段定义 ($fieldPath)").apply {
+                    add(JMenuItem("跳转到字段定义 ($fieldPath)", AllIcons.Actions.EditSource).apply {
                         addActionListener { DocSyncSourceNavigator.navigateToField(project, epRow.drift, fieldPath) }
                     })
-                    add(JMenuItem("📋 复制字段路径").apply {
+                    add(JMenuItem("复制字段路径", AllIcons.Actions.Copy).apply {
                         addActionListener { copyPathToClipboard(fieldPath) }
                     })
                     if (fieldPath.isNotBlank() && fieldPath != "-" && fieldPath != "endpoint") {
                         addSeparator()
-                        add(JMenuItem("🚫 忽略此字段路径 ($fieldPath)").apply {
+                        add(JMenuItem("忽略此字段路径 ($fieldPath)", AllIcons.Actions.Cancel).apply {
                             addActionListener { ignoreFieldPattern(fieldPath) }
                         })
                         if (leafField.isNotEmpty() && leafField != fieldPath) {
-                            add(JMenuItem("🚫 全局忽略所有同名字段 (*.$leafField)").apply {
+                            add(JMenuItem("全局忽略所有同名字段 (*.$leafField)", AllIcons.Actions.Cancel).apply {
                                 addActionListener { ignoreFieldPattern("*.$leafField") }
                             })
                         }
@@ -664,6 +708,41 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         }
     }
 
+    fun loadExternalReport(
+        report: DriftReport,
+        rows: List<DocSyncToolWindowFactory.ReportRowData>,
+        scopeTag: String
+    ) {
+        currentReport = report
+        allRows.clear()
+        val moduleCounts = LinkedHashMap<String, Int>()
+        for (item in rows) {
+            val modName = item.moduleName.ifBlank {
+                item.target?.matchedRule ?: resolveModuleNameForFile(item.drift.sourceFile)
+            }
+            if (modName.isNotEmpty()) {
+                moduleCounts[modName] = (moduleCounts[modName] ?: 0) + 1
+            }
+            allRows.add(
+                EndpointRow(
+                    drift = item.drift,
+                    selected = !item.drift.isZombie,
+                    moduleName = modName,
+                    target = item.target
+                )
+            )
+        }
+        rebuildModuleFilterOptions(moduleCounts)
+        applyFilters()
+        updateSummary(scopeTag)
+        if (visibleRows.isNotEmpty()) {
+            endpointTable.setRowSelectionInterval(0, 0)
+            renderSelectedDetail()
+        } else {
+            clearDetail()
+        }
+    }
+
     private fun rebuildModuleFilterOptions(moduleCounts: Map<String, Int>) {
         suppressModuleFilterEvent = true
         try {
@@ -803,13 +882,14 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
 
     private fun updateSelectionButtons() {
         val count = allRows.count { it.selected && !it.drift.isZombie }
-        syncSelectedBtn.text = "⚡ 同步已勾选 ($count)"
+        syncSelectedBtn.text = "同步已勾选 ($count)"
         syncSelectedBtn.isEnabled = count > 0
         previewSelectedBtn.isEnabled = count > 0
 
         val selectable = visibleRows.filter { !it.drift.isZombie }
         val allSelected = selectable.isNotEmpty() && selectable.all { it.selected }
-        toggleSelectAllBtn.text = if (allSelected) "☐ 取消全选" else "☑ 全选"
+        toggleSelectAllBtn.text = if (allSelected) "取消全选" else "全选"
+        toggleSelectAllBtn.icon = if (allSelected) AllIcons.Actions.Unselectall else AllIcons.Actions.Selectall
         toggleSelectAllBtn.isEnabled = selectable.isNotEmpty()
     }
 
@@ -1014,8 +1094,11 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         previewEndpoints(keys, "已勾选 ${keys.size} 个接口")
     }
 
-    private fun syncEndpointsWithConfirm(endpointKeys: List<String>) {
-        val target = resolveSelectedScopeTarget()
+    private fun syncEndpointsWithConfirm(
+        endpointKeys: List<String>,
+        explicitTarget: ResolvedTarget? = null
+    ) {
+        val target = explicitTarget ?: resolveSelectedScopeTarget()
         val s = DocSyncSettings.getInstance(project).state
         val modId = target?.apifoxModuleId?.ifBlank { null } ?: s.apifoxModuleId
         val folderId = target?.apifoxTargetFolderId?.ifBlank { null } ?: s.apifoxTargetFolderId
@@ -1092,9 +1175,13 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         })
     }
 
-    private fun previewEndpoints(endpointKeys: List<String>, titleLabel: String) {
+    private fun previewEndpoints(
+        endpointKeys: List<String>,
+        titleLabel: String,
+        explicitTarget: ResolvedTarget? = null
+    ) {
         DocSyncPlatformSupport.saveAllDocumentsNow()
-        val target = resolveSelectedScopeTarget()
+        val target = explicitTarget ?: resolveSelectedScopeTarget()
         ProgressManager.getInstance().run(object : Task.Backgroundable(
             project,
             "DocSync: 正在生成 $titleLabel OpenAPI 补丁...",
@@ -1114,7 +1201,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                             project = project,
                             titleLabel = titleLabel,
                             patchJson = res.stdout,
-                            onConfirmSync = { syncEndpointsWithConfirm(endpointKeys) }
+                            onConfirmSync = { syncEndpointsWithConfirm(endpointKeys, explicitTarget = target) }
                         ).show()
                     } else {
                         DocSyncPlatformSupport.notifyCliError(project, "DocSync 生成补丁失败", res)

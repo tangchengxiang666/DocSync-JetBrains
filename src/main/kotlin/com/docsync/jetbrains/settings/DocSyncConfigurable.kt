@@ -75,6 +75,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
     private val apifoxTokenField = JBPasswordField()
     private val uiLangBox = ComboBox(arrayOf("auto", "zh", "en"))
     private val autoCheckOnSaveBox = JBCheckBox("保存接口文件（Controller / Handler / Router）时后台静默检测漂移")
+    private val checkBeforeCommitBox = JBCheckBox("Git 提交前门禁：提交后端代码前自动增量检测破坏性 (BREAKING) API 漂移")
     private val checkDescriptionsBox = JBCheckBox("检测 @Schema(description) / 注释说明变更（默认仅检测结构与类型漂移）")
 
     private lateinit var apifoxRows: RowsRange
@@ -145,6 +146,10 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
                 row("实时漂移提醒：") {
                     cell(autoCheckOnSaveBox)
                 }.rowComment("支持 Spring Boot (.java)、Gin (.go)、FastAPI (.py)、NestJS (.ts)，走 --file 极速单文件检测，不阻塞编辑")
+
+                row("Git 提交前门禁：") {
+                    cell(checkBeforeCommitBox)
+                }.rowComment("仅在配置有效文档源且本次提交包含后端业务源码时生效，未配置项目 0ms 静默放行；检测到 BREAKING 漂移时弹窗提醒")
 
                 row("说明变更检测：") {
                     cell(checkDescriptionsBox)
@@ -460,6 +465,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
             selectedOverwrite != s.apifoxOverwriteBehavior.ifBlank { "OVERWRITE_EXISTING" } ||
             (uiLangBox.selectedItem as? String ?: "auto") != s.uiLang ||
             autoCheckOnSaveBox.isSelected != s.autoCheckOnSave ||
+            checkBeforeCommitBox.isSelected != s.checkBeforeCommit ||
             checkDescriptionsBox.isSelected != s.checkDescriptions ||
             currentToken != savedToken ||
             collectTableMappings() != s.moduleMappings
@@ -482,6 +488,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         s.apifoxOverwriteBehavior = (apifoxOverwriteBox.selectedItem as? OverwriteOption)?.key ?: OverwriteOption.OVERWRITE_EXISTING.key
         s.uiLang = uiLangBox.selectedItem as? String ?: "auto"
         s.autoCheckOnSave = autoCheckOnSaveBox.isSelected
+        s.checkBeforeCommit = checkBeforeCommitBox.isSelected
         s.checkDescriptions = checkDescriptionsBox.isSelected
         s.moduleMappings = collectTableMappings().toMutableList()
         svc.setApifoxToken(String(apifoxTokenField.password))
@@ -508,6 +515,7 @@ class DocSyncConfigurable(private val project: Project) : Configurable {
         apifoxTokenField.text = svc.getApifoxToken()
         uiLangBox.selectedItem = s.uiLang.ifBlank { "auto" }
         autoCheckOnSaveBox.isSelected = s.autoCheckOnSave
+        checkBeforeCommitBox.isSelected = s.checkBeforeCommit
         checkDescriptionsBox.isSelected = s.checkDescriptions
 
         mappingTableModel.rowCount = 0

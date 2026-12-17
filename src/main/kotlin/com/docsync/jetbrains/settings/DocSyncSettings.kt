@@ -8,6 +8,8 @@ import com.intellij.openapi.components.PersistentStateComponent
 import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
 import com.intellij.openapi.project.Project
+import java.io.File
+import java.nio.charset.StandardCharsets
 
 data class ModuleMapping(
     var moduleOrPath: String = "",
@@ -50,22 +52,18 @@ class DocSyncSettings(private val project: Project) : PersistentStateComponent<D
         var gitDiffBase: String = "origin/main",
         var uiLang: String = "auto",
         var autoCheckOnSave: Boolean = true,
+        var checkBeforeCommit: Boolean = true,
         var checkDescriptions: Boolean = false,
         var moduleMappings: MutableList<ModuleMapping> = mutableListOf()
     )
 
-    fun effectiveDocSourceType(): String {
-        val explicit = myState.docSourceType.trim().lowercase()
-        if (explicit in listOf("apifox", "spec", "spec_url", "config")) {
-            return explicit
-        }
-        return when {
-            myState.apifoxProjectId.isNotBlank() -> "apifox"
-            myState.specPath.isNotBlank() -> "spec"
-            myState.specUrl.isNotBlank() -> "spec_url"
-            else -> "apifox"
-        }
-    }
+    fun effectiveDocSourceType(): String = effectiveDocSourceType(myState)
+
+    fun isDocSourceConfigured(projectBasePath: String? = project.basePath): Boolean =
+        isDocSourceConfigured(myState, getApifoxToken(), projectBasePath)
+
+    fun isApifoxSyncConfigured(projectBasePath: String? = project.basePath): Boolean =
+        isApifoxSyncConfigured(myState, getApifoxToken(), projectBasePath)
 
     private var myState = State()
 
@@ -142,7 +140,126 @@ class DocSyncSettings(private val project: Project) : PersistentStateComponent<D
     }
 
     companion object {
+        private val RC_SPEC_REGEX = Regex("""^\s*spec\s*:\s*(.+)$""")
+        private val RC_SPEC_URL_REGEX = Regex("""^\s*spec_url\s*:\s*(.+)$""")
+        private val RC_APIFOX_PROJECT_REGEX = Regex("""^\s*apifox_project\s*:\s*(.+)$""")
+
         fun getInstance(project: Project): DocSyncSettings =
             project.getService(DocSyncSettings::class.java)
+
+        fun effectiveDocSourceType(state: State): String {
+            val explicit = state.docSourceType.trim().lowercase()
+            if (explicit in listOf("apifox", "spec", "spec_url", "config")) {
+                return explicit
+            }
+            return when {
+                state.apifoxProjectId.isNotBlank() -> "apifox"
+                state.specPath.isNotBlank() -> "spec"
+                state.specUrl.isNotBlank() -> "spec_url"
+                else -> "apifox"
+            }
+        }
+
+        fun isDocSourceConfigured(state: State, apifoxToken: String, projectBasePath: String?): Boolean {
+            val explicit = state.docSourceType.trim().lowercase()
+            return when (effectiveDocSourceType(state)) {
+                "apifox" -> {
+                    if (state.apifoxProjectId.isNotBlank() && apifoxToken.isNotBlank()) {
+                        true
+                    } else if (explicit.isBlank() && state.apifoxProjectId.isBlank()) {
+                        hasValidDocSourceInRcFile(projectBasePath, apifoxToken)
+                    } else {
+                        false
+                    }
+                }
+                "spec" -> isExistingLocalFile(state.specPath, projectBasePath)
+                "spec_url" -> state.specUrl.isNotBlank()
+                "config" -> hasValidDocSourceInRcFile(projectBasePath, apifoxToken)
+                else -> hasValidDocSourceInRcFile(projectBasePath, apifoxToken)
+            }
+        }
+
+        fun isApifoxSyncConfigured(state: State, apifoxToken: String, projectBasePath: String?): Boolean {
+            if (apifoxToken.isBlank()) return false
+            if (state.apifoxProjectId.isNotBlank()) return true
+            val rcFile = findRcFile(projectBasePath) ?: return false
+            return parseRcDocSources(rcFile).apifoxProject.isNotBlank()
+        }
+
+        private data class RcDocSources(
+            val spec: String = "",
+            val specUrl: String = "",
+            val apifoxProject: String = ""
+        )
+
+        private fun findRcFile(projectBasePath: String?): File? {
+            if (projectBasePath.isNullOrBlank()) return null
+            val yaml = File(projectBasePath, ".docsyncrc.yaml")
+            if (yaml.isFile) return yaml
+            val yml = File(projectBasePath, ".docsyncrc.yml")
+            if (yml.isFile) return yml
+            return null
+        }
+
+        private fun hasValidDocSourceInRcFile(projectBasePath: String?, apifoxToken: String): Boolean {
+            val rcFile = findRcFile(projectBasePath) ?: return false
+            val sources = parseRcDocSources(rcFile)
+            if (sources.spec.isNotBlank() && isExistingLocalFile(sources.spec, projectBasePath)) return true
+            if (sources.specUrl.isNotBlank()) return true
+            if (sources.apifoxProject.isNotBlank() && apifoxToken.isNotBlank()) return true
+            return false
+        }
+
+        private fun parseRcDocSources(rcFile: File): RcDocSources {
+            var spec = ""
+            var specUrl = ""
+            var apifoxProject = ""
+            try {
+                for (rawLine in rcFile.readLines(StandardCharsets.UTF_8)) {
+                    val trimmed = rawLine.trim()
+                    if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+                    RC_SPEC_REGEX.matchEntire(rawLine)?.let {
+                        val v = cleanYamlValue(it.groupValues[1])
+                        if (v.isNotEmpty()) spec = v
+                    }
+                    RC_SPEC_URL_REGEX.matchEntire(rawLine)?.let {
+                        val v = cleanYamlValue(it.groupValues[1])
+                        if (v.isNotEmpty()) specUrl = v
+                    }
+                    RC_APIFOX_PROJECT_REGEX.matchEntire(rawLine)?.let {
+                        val v = cleanYamlValue(it.groupValues[1])
+                        if (v.isNotEmpty()) apifoxProject = v
+                    }
+                }
+            } catch (_: Exception) {
+                return RcDocSources()
+            }
+            return RcDocSources(spec = spec, specUrl = specUrl, apifoxProject = apifoxProject)
+        }
+
+        private fun cleanYamlValue(raw: String): String {
+            var s = raw.trim()
+            if (s.isEmpty() || s.startsWith("#")) return ""
+            if (s.startsWith("\"") || s.startsWith("'")) {
+                val quote = s.first()
+                val endIdx = s.indexOf(quote, startIndex = 1)
+                if (endIdx > 0) {
+                    return s.substring(1, endIdx).trim()
+                }
+            }
+            val commentIdx = s.indexOf(" #")
+            if (commentIdx >= 0) {
+                s = s.substring(0, commentIdx).trim()
+            }
+            return s.trim('"', '\'', ' ')
+        }
+
+        private fun isExistingLocalFile(specPath: String, projectBasePath: String?): Boolean {
+            val trimmed = specPath.trim()
+            if (trimmed.isEmpty()) return false
+            val f = File(trimmed)
+            val resolved = if (f.isAbsolute || projectBasePath.isNullOrBlank()) f else File(projectBasePath, trimmed)
+            return resolved.isFile
+        }
     }
 }

@@ -4,6 +4,7 @@ import com.docsync.jetbrains.DocSyncIcons
 import com.docsync.jetbrains.cli.CliResult
 import com.docsync.jetbrains.cli.DocSyncCliInstaller
 import com.docsync.jetbrains.cli.DocSyncCliRunner
+import com.docsync.jetbrains.http.DocSyncHttpScratchOpener
 import com.docsync.jetbrains.settings.DocSyncSettings
 import com.docsync.jetbrains.settings.ResolvedTarget
 import com.docsync.jetbrains.ui.DocSyncPlatformSupport
@@ -11,6 +12,7 @@ import com.docsync.jetbrains.ui.DocSyncToolWindowFactory
 import com.docsync.jetbrains.ui.PatchPreviewDialog
 import com.intellij.codeInsight.daemon.LineMarkerInfo
 import com.intellij.codeInsight.daemon.LineMarkerProvider
+import com.intellij.icons.AllIcons
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
@@ -30,6 +32,7 @@ import com.intellij.psi.PsiIdentifier
 import com.intellij.psi.PsiMethod
 import com.intellij.ui.awt.RelativePoint
 import java.awt.event.MouseEvent
+import javax.swing.Icon
 
 class SpringEndpointLineMarkerProvider : LineMarkerProvider {
 
@@ -83,6 +86,7 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
     ) {
         val actions = listOf(
             EndpointAction.SYNC_APIFOX,
+            EndpointAction.GENERATE_HTTP_REQUEST,
             EndpointAction.PREVIEW_PATCH,
             EndpointAction.CHECK_DRIFT,
             EndpointAction.OPEN_SETTINGS
@@ -90,10 +94,18 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
         val titleSuffix = target.matchedRule?.let { " [$it]" }.orEmpty()
         val step = object : BaseListPopupStep<EndpointAction>("DocSync · ${endpoint.key}$titleSuffix", actions) {
             override fun getTextFor(value: EndpointAction): String = value.label
+            override fun getIconFor(value: EndpointAction): Icon = value.icon
             override fun onChosen(selectedValue: EndpointAction, finalChoice: Boolean): PopupStep<*>? {
                 return doFinalStep {
                     when (selectedValue) {
                         EndpointAction.SYNC_APIFOX -> syncSingleEndpointToApifox(project, endpoint, target, controllerFile)
+                        EndpointAction.GENERATE_HTTP_REQUEST -> DocSyncHttpScratchOpener.openForEndpoint(
+                            project = project,
+                            method = endpoint.httpMethod,
+                            path = endpoint.path,
+                            target = target,
+                            fileFilter = controllerFile
+                        )
                         EndpointAction.PREVIEW_PATCH -> previewSingleEndpointPatch(project, endpoint, target, controllerFile)
                         EndpointAction.CHECK_DRIFT -> checkProjectDrift(project, endpoint, target, controllerFile)
                         EndpointAction.OPEN_SETTINGS ->
@@ -227,10 +239,11 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
         }
     }
 
-    private enum class EndpointAction(val label: String) {
-        SYNC_APIFOX("⚡ 同步当前接口到 Apifox (Sync to Apifox)"),
-        PREVIEW_PATCH("📄 预览 OpenAPI 3.0.3 补丁 (Preview Patch)"),
-        CHECK_DRIFT("🔍 检测接口漂移 (Check Drift)"),
-        OPEN_SETTINGS("⚙ 打开 DocSync 设置 (Settings)")
+    private enum class EndpointAction(val label: String, val icon: Icon) {
+        SYNC_APIFOX("同步当前接口到 Apifox (Sync to Apifox)", AllIcons.Actions.Upload),
+        GENERATE_HTTP_REQUEST("生成 HTTP Client (.http) 调试请求", AllIcons.Actions.Execute),
+        PREVIEW_PATCH("预览 OpenAPI 3.0.3 补丁 (Preview Patch)", AllIcons.Actions.Preview),
+        CHECK_DRIFT("检测接口漂移 (Check Drift)", AllIcons.Actions.Find),
+        OPEN_SETTINGS("打开 DocSync 设置 (Settings)", AllIcons.General.Settings)
     }
 }

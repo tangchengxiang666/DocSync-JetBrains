@@ -40,6 +40,8 @@
                 factoryClass="com.docsync.jetbrains.ui.DocSyncToolWindowFactory"/>
 
         <notificationGroup id="DocSync Notifications" displayType="BALLOON"/>
+
+        <checkinHandlerFactory implementation="com.docsync.jetbrains.vcs.DocSyncCheckinHandlerFactory"/>
     </extensions>
 
     <projectListeners>

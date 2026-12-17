@@ -2,10 +2,12 @@ package com.docsync.jetbrains.ui
 
 import com.docsync.jetbrains.DocSyncIcons
 import com.docsync.jetbrains.cli.DocSyncCliRunner
+import com.docsync.jetbrains.http.DocSyncHttpScratchOpener
 import com.docsync.jetbrains.settings.DocSyncSettings
 import com.docsync.jetbrains.settings.ResolvedTarget
 import com.intellij.codeInsight.daemon.LineMarkerInfo
 import com.intellij.codeInsight.daemon.LineMarkerProvider
+import com.intellij.icons.AllIcons
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
@@ -23,10 +25,12 @@ import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiElement
 import com.intellij.ui.awt.RelativePoint
 import java.awt.event.MouseEvent
+import javax.swing.Icon
 
 /**
- * Lightweight, zero-extra-dependency Gutter icon provider for GoLand (Gin .go),
- * PyCharm (FastAPI .py), and WebStorm (NestJS .ts).
+ * Lightweight, zero-extra-dependency Gutter icon provider for Kotlin (Spring Boot .kt),
+ * GoLand (Gin .go), PyCharm (FastAPI / Flask .py), WebStorm (NestJS / Express .ts/.js),
+ * and Rider (ASP.NET Core .cs).
  * Java / Spring Boot (.java) is handled by SpringEndpointLineMarkerProvider via optional Java PSI.
  */
 class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
@@ -46,9 +50,12 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
         val psiFile = element.containingFile ?: return null
         val fileName = psiFile.name.lowercase()
         val lang = when {
+            fileName.endsWith(".kt") -> "kt"
             fileName.endsWith(".go") -> "go"
             fileName.endsWith(".py") -> "py"
             fileName.endsWith(".ts") -> "ts"
+            fileName.endsWith(".js") || fileName.endsWith(".mjs") || fileName.endsWith(".cjs") -> "js"
+            fileName.endsWith(".cs") -> "cs"
             else -> return null
         }
 
@@ -85,27 +92,139 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
 
     private fun detectRoute(lang: String, line: String, fullText: CharSequence, lineStart: Int): DetectedRoute? {
         return when (lang) {
-            "go" -> {
-                val m = GIN_ROUTE_REGEX.find(line) ?: return null
-                val method = m.groupValues[1].uppercase()
-                val rawPath = m.groupValues[2]
-                DetectedRoute(method, normalizePath(rawPath))
-            }
-            "py" -> {
-                val m = FASTAPI_ROUTE_REGEX.find(line) ?: return null
-                val method = m.groupValues[1].uppercase()
-                val rawPath = m.groupValues[2]
-                DetectedRoute(method, normalizePath(rawPath))
-            }
-            "ts" -> {
-                val m = NEST_ROUTE_REGEX.find(line) ?: return null
-                val method = m.groupValues[1].uppercase()
-                val subPath = m.groupValues[2]
-                val prefix = findNearestNestControllerPrefix(fullText, lineStart)
-                DetectedRoute(method, joinPaths(prefix, subPath))
-            }
+            "kt" -> detectKotlinSpringRoute(line, fullText, lineStart)
+            "go" -> detectGinRoute(line, fullText, lineStart)
+            "py" -> detectPythonRoute(line)
+            "ts" -> detectNestRoute(line, fullText, lineStart) ?: detectExpressRoute(line)
+            "js" -> detectExpressRoute(line)
+            "cs" -> detectAspNetRoute(line, fullText, lineStart)
             else -> null
         }
+    }
+
+    private fun detectKotlinSpringRoute(line: String, fullText: CharSequence, lineStart: Int): DetectedRoute? {
+        val m = KT_SPRING_MAPPING_REGEX.find(line) ?: return null
+        val kind = m.groupValues[1]
+        val args = m.groupValues[2]
+        // Avoid matching class-level @RequestMapping directly above `class ...`
+        if (kind == "Request" && isClassLevelMapping(fullText, lineStart)) {
+            return null
+        }
+        val method = when (kind) {
+            "Get" -> "GET"
+            "Post" -> "POST"
+            "Put" -> "PUT"
+            "Delete" -> "DELETE"
+            "Patch" -> "PATCH"
+            "Request" -> {
+                val mm = KT_REQUEST_METHOD_REGEX.find(args)
+                mm?.groupValues?.get(1)?.uppercase() ?: "GET"
+            }
+            else -> return null
+        }
+        val subPath = extractFirstQuotedValue(args)
+        val prefix = findNearestKotlinClassMappingPrefix(fullText, lineStart)
+        return DetectedRoute(method, joinPaths(prefix, subPath))
+    }
+
+    private fun isClassLevelMapping(fullText: CharSequence, lineStart: Int): Boolean {
+        val windowEnd = (lineStart + 250).coerceAtMost(fullText.length)
+        val lookahead = fullText.subSequence(lineStart, windowEnd).toString()
+        val lines = lookahead.lines().drop(1).take(4)
+        for (nextLine in lines) {
+            val trimmed = nextLine.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("@")) continue
+            return trimmed.contains(Regex("""\bclass\s+[A-Za-z_][A-Za-z0-9_]*"""))
+        }
+        return false
+    }
+
+    private fun findNearestKotlinClassMappingPrefix(fullText: CharSequence, beforeOffset: Int): String {
+        val searchWindowStart = (beforeOffset - 6000).coerceAtLeast(0)
+        val snippet = fullText.subSequence(searchWindowStart, beforeOffset)
+        val matches = KT_CLASS_MAPPING_REGEX.findAll(snippet).toList()
+        val last = matches.lastOrNull() ?: return ""
+        return extractFirstQuotedValue(last.groupValues[1])
+    }
+
+    private fun detectGinRoute(line: String, fullText: CharSequence, lineStart: Int): DetectedRoute? {
+        val m = GIN_ROUTE_REGEX.find(line) ?: return null
+        val receiver = m.groupValues[1]
+        val method = m.groupValues[2].uppercase()
+        val rawPath = m.groupValues[3]
+        val prefix = findNearestGinGroupPrefix(fullText, lineStart, receiver)
+        return DetectedRoute(method, joinPaths(prefix, rawPath))
+    }
+
+    private fun findNearestGinGroupPrefix(fullText: CharSequence, beforeOffset: Int, receiver: String): String {
+        if (receiver.isBlank()) return ""
+        val searchWindowStart = (beforeOffset - 4000).coerceAtLeast(0)
+        val snippet = fullText.subSequence(searchWindowStart, beforeOffset)
+        val groupRegex = Regex("""\b${Regex.escape(receiver)}\s*:?=\s*[A-Za-z0-9_]+\.Group\s*\(\s*["']([^"']+)["']""")
+        val lastMatch = groupRegex.findAll(snippet).lastOrNull() ?: return ""
+        return lastMatch.groupValues[1]
+    }
+
+    private fun detectPythonRoute(line: String): DetectedRoute? {
+        FASTAPI_ROUTE_REGEX.find(line)?.let { m ->
+            val method = m.groupValues[1].uppercase()
+            val rawPath = m.groupValues[2]
+            return DetectedRoute(method, normalizePath(rawPath))
+        }
+        FLASK_ROUTE_REGEX.find(line)?.let { m ->
+            val rawPath = m.groupValues[1]
+            val rest = m.groupValues[2]
+            val methodsMatch = FLASK_METHODS_REGEX.find(rest)
+            val method = methodsMatch?.groupValues?.get(1)?.uppercase() ?: "GET"
+            return DetectedRoute(method, normalizePath(rawPath))
+        }
+        return null
+    }
+
+    private fun detectNestRoute(line: String, fullText: CharSequence, lineStart: Int): DetectedRoute? {
+        val m = NEST_ROUTE_REGEX.find(line) ?: return null
+        val method = m.groupValues[1].uppercase()
+        val subPath = m.groupValues[2]
+        val prefix = findNearestNestControllerPrefix(fullText, lineStart)
+        return DetectedRoute(method, joinPaths(prefix, subPath))
+    }
+
+    private fun detectExpressRoute(line: String): DetectedRoute? {
+        val m = EXPRESS_ROUTE_REGEX.find(line) ?: return null
+        val method = m.groupValues[1].uppercase()
+        val rawPath = m.groupValues[2]
+        return DetectedRoute(method, normalizePath(rawPath))
+    }
+
+    private fun detectAspNetRoute(line: String, fullText: CharSequence, lineStart: Int): DetectedRoute? {
+        val m = ASPNET_HTTP_REGEX.find(line) ?: return null
+        val method = m.groupValues[1].uppercase()
+        val subPath = m.groupValues[2]
+        val prefix = findNearestAspNetControllerPrefix(fullText, lineStart)
+        return DetectedRoute(method, joinPaths(prefix, subPath))
+    }
+
+    private fun findNearestAspNetControllerPrefix(fullText: CharSequence, beforeOffset: Int): String {
+        val searchWindowStart = (beforeOffset - 6000).coerceAtLeast(0)
+        val snippet = fullText.subSequence(searchWindowStart, beforeOffset)
+        val routeMatch = ASPNET_ROUTE_REGEX.findAll(snippet).lastOrNull() ?: return ""
+        var prefix = routeMatch.groupValues[1]
+        if (prefix.contains("[controller]", ignoreCase = true)) {
+            val classMatch = ASPNET_CLASS_REGEX.findAll(snippet).lastOrNull()
+            val ctrlName = classMatch?.groupValues?.get(1)
+                ?.removeSuffix("Controller")
+                ?.lowercase()
+                .orEmpty()
+            if (ctrlName.isNotEmpty()) {
+                prefix = prefix.replace("[controller]", ctrlName, ignoreCase = true)
+            }
+        }
+        return prefix
+    }
+
+    private fun extractFirstQuotedValue(args: String): String {
+        val m = QUOTED_STRING_REGEX.find(args) ?: return ""
+        return m.groupValues[1]
     }
 
     private fun findNearestNestControllerPrefix(fullText: CharSequence, beforeOffset: Int): String {
@@ -162,6 +281,7 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
     ) {
         val actions = listOf(
             RouteAction.SYNC_APIFOX,
+            RouteAction.GENERATE_HTTP_REQUEST,
             RouteAction.PREVIEW_PATCH,
             RouteAction.CHECK_DRIFT,
             RouteAction.OPEN_SETTINGS
@@ -169,10 +289,18 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
         val titleSuffix = target.matchedRule?.let { " [$it]" }.orEmpty()
         val step = object : BaseListPopupStep<RouteAction>("DocSync · ${route.key}$titleSuffix", actions) {
             override fun getTextFor(value: RouteAction): String = value.label
+            override fun getIconFor(value: RouteAction): Icon = value.icon
             override fun onChosen(selectedValue: RouteAction, finalChoice: Boolean): PopupStep<*>? {
                 return doFinalStep {
                     when (selectedValue) {
                         RouteAction.SYNC_APIFOX -> syncRoute(project, route, target, sourceFile)
+                        RouteAction.GENERATE_HTTP_REQUEST -> DocSyncHttpScratchOpener.openForEndpoint(
+                            project = project,
+                            method = route.method,
+                            path = route.path,
+                            target = target,
+                            fileFilter = sourceFile
+                        )
                         RouteAction.PREVIEW_PATCH -> previewRoute(project, route, target, sourceFile)
                         RouteAction.CHECK_DRIFT -> checkRoute(project, route, target, sourceFile)
                         RouteAction.OPEN_SETTINGS ->
@@ -274,18 +402,29 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
         })
     }
 
-    private enum class RouteAction(val label: String) {
-        SYNC_APIFOX("⚡ 同步当前接口到 Apifox (Sync to Apifox)"),
-        PREVIEW_PATCH("📄 预览 OpenAPI 3.0.3 补丁 (Preview Patch)"),
-        CHECK_DRIFT("🔍 检测接口漂移 (Check Drift)"),
-        OPEN_SETTINGS("⚙ 打开 DocSync 设置 (Settings)")
+    private enum class RouteAction(val label: String, val icon: Icon) {
+        SYNC_APIFOX("同步当前接口到 Apifox (Sync to Apifox)", AllIcons.Actions.Upload),
+        GENERATE_HTTP_REQUEST("生成 HTTP Client (.http) 调试请求", AllIcons.Actions.Execute),
+        PREVIEW_PATCH("预览 OpenAPI 3.0.3 补丁 (Preview Patch)", AllIcons.Actions.Preview),
+        CHECK_DRIFT("检测接口漂移 (Check Drift)", AllIcons.Actions.Find),
+        OPEN_SETTINGS("打开 DocSync 设置 (Settings)", AllIcons.General.Settings)
     }
 
     companion object {
-        private val GIN_ROUTE_REGEX = Regex("""\.(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s*\(\s*["']([^"']+)["']""")
+        private val GIN_ROUTE_REGEX = Regex("""([A-Za-z0-9_]+)\.(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s*\(\s*["']([^"']+)["']""")
         private val FASTAPI_ROUTE_REGEX = Regex("""^@[A-Za-z0-9_]+\.(get|post|put|delete|patch|options|head)\s*\(\s*["']([^"']+)["']""")
+        private val FLASK_ROUTE_REGEX = Regex("""^@[A-Za-z0-9_]+\.route\s*\(\s*["']([^"']+)["'](.*)\)""")
+        private val FLASK_METHODS_REGEX = Regex("""methods\s*=\s*[\[(]\s*["'](GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)["']""", RegexOption.IGNORE_CASE)
         private val NEST_ROUTE_REGEX = Regex("""^@(Get|Post|Put|Delete|Patch|Options|Head)\s*\(\s*(?:["']([^"']*)["'])?\s*\)""")
         private val NEST_CTRL_REGEX = Regex("""@Controller\s*\(\s*["']([^"']*)["']\s*\)""")
+        private val EXPRESS_ROUTE_REGEX = Regex("""^[A-Za-z0-9_]+\.(get|post|put|delete|patch|head|options)\s*\(\s*["']([^"']+)["']\s*,""")
+        private val KT_SPRING_MAPPING_REGEX = Regex("""^@(Get|Post|Put|Delete|Patch|Request)Mapping\s*(?:\(([^)]*)\))?""")
+        private val KT_REQUEST_METHOD_REGEX = Regex("""RequestMethod\.(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)""")
+        private val KT_CLASS_MAPPING_REGEX = Regex("""@RequestMapping\s*\(([^)]*)\)\s*(?:@[A-Za-z0-9_]+(?:\([^)]*\))?\s*)*class\s+""")
+        private val ASPNET_HTTP_REGEX = Regex("""^\[Http(Get|Post|Put|Delete|Patch|Head|Options)(?:\s*\(\s*"([^"]*)"\s*\))?\s*]""")
+        private val ASPNET_ROUTE_REGEX = Regex("""\[Route\s*\(\s*"([^"]*)"\s*\)\s*]""")
+        private val ASPNET_CLASS_REGEX = Regex("""class\s+([A-Za-z_][A-Za-z0-9_]*)""")
+        private val QUOTED_STRING_REGEX = Regex("""["']([^"']*)["']""")
         private val COLON_PARAM_REGEX = Regex(""":([A-Za-z_][A-Za-z0-9_]*)""")
     }
 }
