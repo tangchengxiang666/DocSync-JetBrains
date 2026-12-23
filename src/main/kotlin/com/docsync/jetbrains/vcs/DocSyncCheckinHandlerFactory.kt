@@ -7,6 +7,8 @@ import com.docsync.jetbrains.cli.DriftReportParser
 import com.docsync.jetbrains.cli.EndpointDrift
 import com.docsync.jetbrains.settings.DocSyncSettings
 import com.docsync.jetbrains.settings.ResolvedTarget
+import com.docsync.jetbrains.ui.ConfigSyncGuard
+import com.docsync.jetbrains.ui.DocSyncConfigSnapshot
 import com.docsync.jetbrains.ui.DocSyncPlatformSupport
 import com.docsync.jetbrains.ui.DocSyncToolWindowFactory
 import com.intellij.notification.NotificationAction
@@ -82,18 +84,19 @@ private class DocSyncCheckinHandler(
             return ReturnResult.COMMIT
         }
 
-        // 2. Flush open editor buffers on EDT before invoking CLI
+        // 2. Flush open editor buffers on EDT before invoking CLI and deep-copy immutable settings snapshot
         FileDocumentManager.getInstance().saveAllDocuments()
+        val stateSnapshot = settings.state.deepCopy()
 
-        // 3. Resolve per-file target grouping inside a ReadAction
+        // 3. Resolve per-file target grouping inside a ReadAction using the same snapshot
         val groupedFiles = ReadAction.compute<Map<ResolvedTarget, List<File>>, RuntimeException> {
-            resolveTargetGroups(candidateFiles, settings)
+            resolveTargetGroups(candidateFiles, stateSnapshot)
         }
         if (groupedFiles.isEmpty()) {
             return ReturnResult.COMMIT
         }
 
-        // 4. Check doc source (PasswordSafe / .docsyncrc.yaml) and run incremental CLI scan off EDT
+        // 4. Capture full snapshot (state + .docsyncrc.yaml SHA-256) and run incremental CLI scan off EDT
         val outcome = try {
             ProgressManager.getInstance().run(
                 object : Task.WithResult<CommitCheckOutcome, Exception>(
@@ -105,14 +108,42 @@ private class DocSyncCheckinHandler(
                         if (indicator.isCanceled) {
                             return CommitCheckOutcome.Canceled
                         }
-                        if (!settings.isDocSourceConfigured(project.basePath)) {
+                        val configSnapshot = ConfigSyncGuard.captureOffEdt(stateSnapshot, project.basePath)
+                        val tokens = settings.loadTokens()
+                        if (!DocSyncSettings.isDocSourceConfigured(
+                                state = configSnapshot.stateSnapshot,
+                                apifoxToken = tokens.apifoxToken,
+                                projectBasePath = project.basePath,
+                                postmanApiKey = tokens.postmanApiKey,
+                                yapiToken = tokens.yapiToken,
+                                apipostToken = tokens.apipostToken
+                            )
+                        ) {
                             return CommitCheckOutcome.NotConfigured
                         }
-                        val syncTargetConfigured = settings.isSyncTargetConfigured(project.basePath)
-                        val disabledReason = settings.syncDisabledReason(project.basePath)
-                        val platformName = settings.activePlatformDisplayName(project.basePath)
+                        val syncTargetConfigured = DocSyncSettings.isSyncTargetConfigured(
+                            state = configSnapshot.stateSnapshot,
+                            apifoxToken = tokens.apifoxToken,
+                            projectBasePath = project.basePath,
+                            postmanApiKey = tokens.postmanApiKey,
+                            yapiToken = tokens.yapiToken,
+                            apipostToken = tokens.apipostToken
+                        )
+                        val disabledReason = DocSyncSettings.syncDisabledReason(
+                            state = configSnapshot.stateSnapshot,
+                            apifoxToken = tokens.apifoxToken,
+                            projectBasePath = project.basePath,
+                            postmanApiKey = tokens.postmanApiKey,
+                            yapiToken = tokens.yapiToken,
+                            apipostToken = tokens.apipostToken
+                        )
+                        val platformName = DocSyncSettings.activePlatformDisplayName(
+                            configSnapshot.stateSnapshot,
+                            project.basePath
+                        )
                         return runIncrementalCheck(
                             groupedFiles = groupedFiles,
+                            configSnapshot = configSnapshot,
                             syncTargetConfigured = syncTargetConfigured,
                             syncDisabledReason = disabledReason,
                             platformName = platformName,
@@ -152,6 +183,7 @@ private class DocSyncCheckinHandler(
             is CommitCheckOutcome.Success -> handleCheckReport(
                 report = outcome.report,
                 rows = outcome.rows,
+                configSnapshot = outcome.configSnapshot,
                 canSyncTarget = outcome.syncTargetConfigured,
                 syncDisabledReason = outcome.syncDisabledReason,
                 platformName = outcome.platformName
@@ -162,6 +194,7 @@ private class DocSyncCheckinHandler(
     private fun handleCheckReport(
         report: DriftReport,
         rows: List<DocSyncToolWindowFactory.ReportRowData>,
+        configSnapshot: DocSyncConfigSnapshot,
         canSyncTarget: Boolean,
         syncDisabledReason: String?,
         platformName: String
@@ -177,7 +210,7 @@ private class DocSyncCheckinHandler(
                     )
                 notif.addAction(NotificationAction.createSimple("打开 DocSync 面板") {
                     notif.expire()
-                    DocSyncToolWindowFactory.showReport(project, report, rows, " [Commit 门禁]")
+                    DocSyncToolWindowFactory.showReport(project, report, rows, " [Commit 门禁]", configSnapshot)
                 })
                 notif.notify(project)
             }
@@ -194,9 +227,10 @@ private class DocSyncCheckinHandler(
         dialog.show()
 
         return when (dialog.decision) {
-            DocSyncCommitGateDialog.Decision.SYNC_AND_COMMIT -> syncDriftedEndpointsAndCommit(rows, platformName)
+            DocSyncCommitGateDialog.Decision.SYNC_AND_COMMIT ->
+                syncDriftedEndpointsAndCommit(rows, platformName, configSnapshot)
             DocSyncCommitGateDialog.Decision.OPEN_TOOL_WINDOW -> {
-                DocSyncToolWindowFactory.showReport(project, report, rows, " [Commit 门禁]")
+                DocSyncToolWindowFactory.showReport(project, report, rows, " [Commit 门禁]", configSnapshot)
                 ReturnResult.CANCEL
             }
             DocSyncCommitGateDialog.Decision.COMMIT_ANYWAY -> ReturnResult.COMMIT
@@ -206,13 +240,16 @@ private class DocSyncCheckinHandler(
 
     private fun syncDriftedEndpointsAndCommit(
         rows: List<DocSyncToolWindowFactory.ReportRowData>,
-        platformName: String
+        platformName: String,
+        configSnapshot: DocSyncConfigSnapshot
     ): ReturnResult {
         val syncableRows = rows.filter { !it.drift.isZombie }
         if (syncableRows.isEmpty()) {
             return ReturnResult.COMMIT
         }
-        val grouped = syncableRows.groupBy { it.target }
+        FileDocumentManager.getInstance().saveAllDocuments()
+        val settings = DocSyncSettings.getInstance(project)
+        val entries = syncableRows.groupBy { it.target }.entries.toList()
 
         val syncOutcome = try {
             ProgressManager.getInstance().run(
@@ -223,14 +260,14 @@ private class DocSyncCheckinHandler(
                 ) {
                     override fun compute(indicator: ProgressIndicator): SyncOutcome {
                         indicator.isIndeterminate = false
-                        val entries = grouped.entries.toList()
-                        var syncedCount = 0
                         val details = mutableListOf<String>()
-
-                        for ((idx, entry) in entries.withIndex()) {
-                            if (indicator.isCanceled) {
-                                return SyncOutcome.Canceled
-                            }
+                        val groupResult = ConfigSyncGuard.executeGuardedGroupWrites(
+                            expected = configSnapshot,
+                            groups = entries,
+                            liveStateProvider = { settings.state },
+                            projectBasePath = project.basePath,
+                            isCanceled = { indicator.isCanceled }
+                        ) { entry, idx, confirmedState, preExecCheck ->
                             val (target, targetRows) = entry
                             val label = target?.matchedRule ?: "默认模块"
                             indicator.text = "正在同步模块 (${idx + 1}/${entries.size}): $label (${targetRows.size} 个接口)..."
@@ -242,20 +279,27 @@ private class DocSyncCheckinHandler(
                                 syncTarget = true,
                                 dryRun = false,
                                 target = target,
-                                indicator = indicator
+                                indicator = indicator,
+                                stateOverride = confirmedState,
+                                preExecCheck = preExecCheck
                             )
-                            if (res.exitCode == DocSyncCliRunner.EXIT_CODE_CANCELED || indicator.isCanceled) {
-                                return SyncOutcome.Canceled
+                            if (res.exitCode == 0) {
+                                details.add(res.stderr.ifBlank { "[$label] 已同步 ${targetRows.size} 个接口" })
                             }
-                            if (res.exitCode != 0) {
-                                return SyncOutcome.Failed(label, res)
-                            }
-                            syncedCount += targetRows.size
-                            val msg = res.stderr.ifBlank { "[$label] 已同步 ${targetRows.size} 个接口" }
-                            details.add(msg)
+                            res
                         }
                         indicator.fraction = 1.0
-                        return SyncOutcome.Succeeded(syncedCount, details.joinToString("\n"))
+                        val syncedCount = groupResult.completedGroups.sumOf { it.value.size }
+                        return when {
+                            groupResult.abortedReason != null ->
+                                SyncOutcome.AbortedByConfigChange(groupResult.abortedReason, syncedCount)
+                            groupResult.canceled -> SyncOutcome.Canceled
+                            groupResult.failedGroup != null -> {
+                                val (entry, res) = groupResult.failedGroup
+                                SyncOutcome.Failed(entry.key?.matchedRule ?: "默认模块", res)
+                            }
+                            else -> SyncOutcome.Succeeded(syncedCount, details.joinToString("\n"))
+                        }
                     }
                 }
             )
@@ -284,6 +328,19 @@ private class DocSyncCheckinHandler(
                 )
                 ReturnResult.COMMIT
             }
+            is SyncOutcome.AbortedByConfigChange -> {
+                val msg = "${syncOutcome.reason}（已中止提交，已同步 ${syncOutcome.syncedCount} 个接口，请重新触发提交检测）"
+                NotificationGroupManager.getInstance()
+                    .getNotificationGroup("DocSync Notifications")
+                    .createNotification("DocSync 门禁同步已中止（已取消提交）", msg, NotificationType.WARNING)
+                    .notify(project)
+                DocSyncToolWindowFactory.appendOutput(
+                    project,
+                    "[COMMIT GATE SYNC ABORTED] $msg\n",
+                    highlightLogTab = true
+                )
+                ReturnResult.CANCEL
+            }
             is SyncOutcome.Canceled -> ReturnResult.CANCEL
             is SyncOutcome.Failed -> {
                 DocSyncPlatformSupport.notifyCliError(
@@ -294,7 +351,8 @@ private class DocSyncCheckinHandler(
                 val err = syncOutcome.result.stderr.ifBlank { syncOutcome.result.stdout }
                 DocSyncToolWindowFactory.appendOutput(
                     project,
-                    "[COMMIT GATE SYNC FAILED] [${syncOutcome.moduleLabel}]\n$err\n"
+                    "[COMMIT GATE SYNC FAILED] [${syncOutcome.moduleLabel}]\n$err\n",
+                    highlightLogTab = true
                 )
                 ReturnResult.CANCEL
             }
@@ -303,6 +361,7 @@ private class DocSyncCheckinHandler(
 
     private fun runIncrementalCheck(
         groupedFiles: Map<ResolvedTarget, List<File>>,
+        configSnapshot: DocSyncConfigSnapshot,
         syncTargetConfigured: Boolean,
         syncDisabledReason: String?,
         platformName: String,
@@ -328,7 +387,8 @@ private class DocSyncCheckinHandler(
                 project = project,
                 files = files.map { it.absolutePath },
                 target = target,
-                indicator = indicator
+                indicator = indicator,
+                stateOverride = configSnapshot.stateSnapshot
             )
             if (res.exitCode == DocSyncCliRunner.EXIT_CODE_CANCELED || indicator.isCanceled) {
                 return CommitCheckOutcome.Canceled
@@ -387,6 +447,7 @@ private class DocSyncCheckinHandler(
         return CommitCheckOutcome.Success(
             report = mergedReport,
             rows = rows,
+            configSnapshot = configSnapshot,
             syncTargetConfigured = syncTargetConfigured,
             syncDisabledReason = syncDisabledReason,
             platformName = platformName
@@ -395,7 +456,7 @@ private class DocSyncCheckinHandler(
 
     private fun resolveTargetGroups(
         files: List<File>,
-        settings: DocSyncSettings
+        stateSnapshot: DocSyncSettings.State
     ): Map<ResolvedTarget, List<File>> {
         val basePath = project.basePath?.replace('\\', '/')?.trimEnd('/')
         val lfs = LocalFileSystem.getInstance()
@@ -410,7 +471,7 @@ private class DocSyncCheckinHandler(
             } else {
                 normPath
             }
-            val target = settings.resolveTarget(moduleName, relPath)
+            val target = DocSyncSettings.resolveTarget(stateSnapshot, moduleName, relPath)
             grouped.computeIfAbsent(target) { mutableListOf() }.add(file)
         }
         return grouped
@@ -440,6 +501,7 @@ private class DocSyncCheckinHandler(
         data class Success(
             val report: DriftReport,
             val rows: List<DocSyncToolWindowFactory.ReportRowData>,
+            val configSnapshot: DocSyncConfigSnapshot,
             val syncTargetConfigured: Boolean,
             val syncDisabledReason: String?,
             val platformName: String
@@ -448,6 +510,7 @@ private class DocSyncCheckinHandler(
 
     private sealed class SyncOutcome {
         data class Succeeded(val count: Int, val detail: String) : SyncOutcome()
+        data class AbortedByConfigChange(val reason: String, val syncedCount: Int) : SyncOutcome()
         data object Canceled : SyncOutcome()
         data class Failed(val moduleLabel: String, val result: CliResult) : SyncOutcome()
     }

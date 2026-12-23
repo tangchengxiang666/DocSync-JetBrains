@@ -81,10 +81,12 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
             DocSyncIcons.Logo,
             { "DocSync: ${route.key} (点击检测漂移或同步到 $platformName)" },
             { mouseEvent, elt ->
-                val (target, sourceFile) = ApplicationManager.getApplication().runReadAction<Pair<ResolvedTarget, String?>> {
-                    resolveTarget(elt) to elt.containingFile?.virtualFile?.path
-                }
-                showPopup(mouseEvent, elt.project, route, target, sourceFile)
+                val (moduleName, relPath, sourceFile) = ApplicationManager.getApplication()
+                    .runReadAction<Triple<String?, String?, String?>> {
+                        extractElementLocation(elt)
+                    }
+                val target = DocSyncSettings.getInstance(elt.project).resolveTarget(moduleName, relPath)
+                showPopup(mouseEvent, elt.project, route, target, sourceFile, moduleName, relPath)
             },
             GutterIconRenderer.Alignment.LEFT,
             { "DocSync ${route.key}" }
@@ -255,7 +257,7 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
         return if (normalized.startsWith("/")) normalized else "/$normalized"
     }
 
-    private fun resolveTarget(elt: PsiElement): ResolvedTarget {
+    private fun extractElementLocation(elt: PsiElement): Triple<String?, String?, String?> {
         val project = elt.project
         val modName = ModuleUtilCore.findModuleForPsiElement(elt)?.name
         val filePath = elt.containingFile?.virtualFile?.path
@@ -270,7 +272,7 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
         } else {
             filePath
         }
-        return DocSyncSettings.getInstance(project).resolveTarget(modName, relPath)
+        return Triple(modName, relPath, filePath)
     }
 
     private fun showPopup(
@@ -278,7 +280,9 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
         project: Project,
         route: DetectedRoute,
         target: ResolvedTarget,
-        sourceFile: String?
+        sourceFile: String?,
+        moduleName: String?,
+        relPath: String?
     ) {
         val settings = DocSyncSettings.getInstance(project)
         val platformName = settings.activePlatformDisplayName()
@@ -296,7 +300,7 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
         val step = object : BaseListPopupStep<RouteAction>("DocSync · ${route.key}$titleSuffix", actions) {
             override fun getTextFor(value: RouteAction): String = when (value) {
                 RouteAction.SYNC_TARGET -> if (canSync) {
-                    "同步当前接口到 $platformName (Sync to $platformName)"
+                    "同步当前接口到 $platformName"
                 } else {
                     "同步当前接口到 $platformName（不可用：${disabledReason ?: "未配置"}）"
                 }
@@ -319,7 +323,13 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
                             target = target,
                             fileFilter = sourceFile
                         )
-                        RouteAction.PREVIEW_PATCH -> previewRoute(project, route, target, sourceFile)
+                        RouteAction.PREVIEW_PATCH -> EditorPreviewSyncSupport.previewAndGuardedSync(
+                            project = project,
+                            endpointKey = route.key,
+                            sourceFile = sourceFile,
+                            moduleName = moduleName,
+                            relativeFilePath = relPath
+                        )
                         RouteAction.CHECK_DRIFT -> checkRoute(project, route, target, sourceFile)
                         RouteAction.OPEN_SETTINGS ->
                             ShowSettingsUtil.getInstance().showSettingsDialog(project, "DocSync")
@@ -391,7 +401,9 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
                                 { syncRoute(project, route, target, sourceFile) }
                             } else {
                                 null
-                            }
+                            },
+                            target = target,
+                            expectedEndpoints = listOf(route.key)
                         ).show()
                     } else {
                         DocSyncPlatformSupport.notifyCliError(project, "DocSync 生成补丁失败", res)
@@ -429,9 +441,9 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
     private enum class RouteAction(val label: String, val icon: Icon) {
         SYNC_TARGET("同步当前接口", AllIcons.Actions.Upload),
         GENERATE_HTTP_REQUEST("生成 HTTP Client (.http) 调试请求", AllIcons.Actions.Execute),
-        PREVIEW_PATCH("预览 OpenAPI 3.0.3 补丁 (Preview Patch)", AllIcons.Actions.Preview),
-        CHECK_DRIFT("检测接口漂移 (Check Drift)", AllIcons.Actions.Find),
-        OPEN_SETTINGS("打开 DocSync 设置 (Settings)", AllIcons.General.Settings)
+        PREVIEW_PATCH("预览 OpenAPI 3.0.3 补丁", AllIcons.Actions.Preview),
+        CHECK_DRIFT("检测接口漂移", AllIcons.Actions.Find),
+        OPEN_SETTINGS("打开 DocSync 设置", AllIcons.General.Settings)
     }
 
     companion object {
