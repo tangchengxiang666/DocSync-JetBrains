@@ -29,7 +29,7 @@
 ## 快速配置
 
 1. 打开 `Settings → Tools → DocSync`；
-2. 若本机未安装 CLI，点击 **一键安装 / 更新 CLI**（推荐搭配 `docsync v0.6.0+`）；
+2. 若本机未安装 CLI，点击 **一键安装 / 更新 CLI**（推荐搭配 `docsync v0.7.0+`）；
 3. 选择文档源类型（Apifox / Postman / YApi / ApiPost / 本地 OpenAPI / 远程 URL / `.docsyncrc.yaml`），点击 **测试连接** 校验连通性后，即可在底部 **DocSync** 工具窗口开始扫描与同步。
 
 > 更多 CLI、CI/CD 与 MCP 详细文档请访问 **[DocSync 官网](https://docsync.tangchengxiang.win:8443)**。
