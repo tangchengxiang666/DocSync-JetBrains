@@ -15,8 +15,8 @@
 - **跨语言一键生成 `.http` 调试请求**：在任意支持语言的 Gutter 图标或 ToolWindow 接口右键菜单一键生成 JetBrains HTTP Client `.http` 临时文件，自动展开请求体 JSON 示例（含循环 `$ref` 防护）、URL 编码与路径变量
 - **行内漂移波浪线与原生左右双栏 Diff**：在编辑器代码行内实时标出接口漂移并提供快捷修复，支持打开 IntelliJ 原生左右双栏 Schema Diff 对比代码与文档结构
 - **多语言行号 Gutter 图标**：覆盖 Spring Boot (Java/Kotlin)、Gin (Go)、FastAPI / Flask / Django (Python)、NestJS / Express (TS/JS)、ASP.NET Core (C#)，点击图标一键同步单个接口、生成 `.http`、预览补丁或检测漂移
-- **可视化接口比对面板 & 多模块分组同步**：按 `BREAKING` / `WARNING` / `ZOMBIE` 与模块范围筛选，双击接口直达方法、双击字段穿透泛型直达 DTO/VO 源码；支持 Spring Cloud / Maven / Gradle 多模块映射自动路由至对应平台的模块/子项目 ID 与目标目录/分类
-- **原生体验与开箱即用**：统一采用 IntelliJ 原生 `AllIcons` SVG 图标与深浅色主题自适应，内置 `docsync` CLI 一键安装/升级、版本防呆提示、`PasswordSafe` 加密存储及多平台 MCP 一键配置
+- **可视化接口比对面板 & 多模块分组同步**：按 `BREAKING` / `WARNING` / `ZOMBIE` 与模块范围筛选，搜索框高度与筛选按钮统一，极窄侧边栏下自动优先保留搜索输入空间并将多余筛选折叠至更多菜单；长路径截断始终显示省略号并保留完整路径复制；双击接口直达方法、双击字段穿透泛型直达 DTO/VO 源码；支持 Spring Cloud / Maven / Gradle 多模块映射自动路由至对应平台的模块/子项目 ID 与目标目录/分类
+- **原生体验与开箱即用**：配备深浅色专属 ToolWindow SVG 图标与 IntelliJ 原生 `AllIcons` 体系，详情说明与深浅主题自动适配高对比度；内置 `docsync` CLI 一键安装/升级、版本防呆提示、`PasswordSafe` 加密存储与独立凭据编辑状态管理，以及多平台 MCP 一键配置
 
 ## 安装方式
 
@@ -29,7 +29,7 @@
 ## 快速配置
 
 1. 打开 `Settings → Tools → DocSync`；
-2. 若本机未安装 CLI，点击 **一键安装 / 更新 CLI**（推荐搭配 `docsync v0.5.0+`）；
+2. 若本机未安装 CLI，点击 **一键安装 / 更新 CLI**（推荐搭配 `docsync v0.6.0+`）；
 3. 选择文档源类型（Apifox / Postman / YApi / ApiPost / 本地 OpenAPI / 远程 URL / `.docsyncrc.yaml`），点击 **测试连接** 校验连通性后，即可在底部 **DocSync** 工具窗口开始扫描与同步。
 
 > 更多 CLI、CI/CD 与 MCP 详细文档请访问 **[DocSync 官网](https://docsync.tangchengxiang.win:8443)**。
