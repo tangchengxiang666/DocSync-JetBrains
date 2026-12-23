@@ -132,47 +132,21 @@ private class DocSyncPreviewPatchQuickFix(
     override fun startInWriteAction(): Boolean = false
 
     override fun invoke(project: Project, file: PsiFile, editor: Editor?, startElement: PsiElement, endElement: PsiElement) {
-        DocSyncPlatformSupport.saveAllDocumentsNow()
-        val canSync = DocSyncSettings.getInstance(project).isSyncTargetConfigured()
-        ProgressManager.getInstance().run(object : Task.Backgroundable(
-            project,
-            "DocSync: 生成 ${drift.key} 补丁",
-            true
-        ) {
-            override fun run(indicator: ProgressIndicator) {
-                indicator.isIndeterminate = true
-                val res = DocSyncCliRunner.runPatch(
-                    project = project,
-                    endpointFilter = drift.key,
-                    syncTarget = false,
-                    target = target,
-                    fileFilter = filePath
-                )
-                ApplicationManager.getApplication().invokeLater {
-                    if (project.isDisposed) return@invokeLater
-                    if (res.exitCode == 0) {
-                        PatchPreviewDialog(
-                            project = project,
-                            titleLabel = drift.key,
-                            patchJson = res.stdout,
-                            onConfirmSync = if (canSync) {
-                                {
-                                    SpringEndpointLineMarkerProvider.syncSingleEndpoint(
-                                        project = project,
-                                        endpointKey = drift.key,
-                                        target = target,
-                                        sourceFile = filePath
-                                    )
-                                }
-                            } else {
-                                null
-                            }
-                        ).show()
-                    } else {
-                        DocSyncPlatformSupport.notifyCliError(project, "DocSync 生成补丁失败", res)
-                    }
-                }
+        val (modName, relPath) = ApplicationManager.getApplication().runReadAction<Pair<String?, String>> {
+            val vf = LocalFileSystem.getInstance().findFileByPath(filePath)
+            val m = vf?.let { ModuleUtilCore.findModuleForFile(it, project)?.name }
+            val base = project.basePath?.replace('\\', '/')?.trimEnd('/')
+            val rel = filePath.replace('\\', '/').let { p ->
+                if (!base.isNullOrBlank() && p.startsWith("$base/", ignoreCase = true)) p.substring(base.length + 1) else p
             }
-        })
+            m to rel
+        }
+        EditorPreviewSyncSupport.previewAndGuardedSync(
+            project = project,
+            endpointKey = drift.key,
+            sourceFile = filePath,
+            moduleName = modName,
+            relativeFilePath = relPath
+        )
     }
 }

@@ -75,7 +75,11 @@ class DocSyncSettings(private val project: Project) : PersistentStateComponent<D
         var checkBeforeCommit: Boolean = true,
         var checkDescriptions: Boolean = false,
         var moduleMappings: MutableList<ModuleMapping> = mutableListOf()
-    )
+    ) {
+        fun deepCopy(): State = copy(
+            moduleMappings = moduleMappings.map { it.copyItem() }.toMutableList()
+        )
+    }
 
     private var myState = State()
 

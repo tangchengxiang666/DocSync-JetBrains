@@ -25,6 +25,7 @@ data class CommandSpec(
 object DocSyncCliRunner {
 
     const val EXIT_CODE_CANCELED = 130
+    const val EXIT_CODE_CONFIG_CHANGED = 131
     private const val MAX_FILES_PER_BATCH = 30
     private const val EMPTY_REPORT_JSON =
         """{"checkedEndpoints":0,"driftedEndpoints":0,"breakingCount":0,"warningCount":0,"zombieCount":0,"endpoints":[]}"""
@@ -159,13 +160,16 @@ object DocSyncCliRunner {
         gitDiffBase: String? = null,
         target: ResolvedTarget? = null,
         noCache: Boolean = false,
-        fileFilter: String? = null
+        fileFilter: String? = null,
+        indicator: ProgressIndicator? = null,
+        stateOverride: DocSyncSettings.State? = null
     ): CliResult {
         val svc = DocSyncSettings.getInstance(project)
+        val effectiveState = stateOverride ?: svc.state
         val tokens = svc.loadTokens()
         val files = if (fileFilter.isNullOrBlank()) emptyList() else listOf(fileFilter.trim())
         val spec = buildCheckCommandSpec(
-            state = svc.state,
+            state = effectiveState,
             tokens = tokens,
             projectBasePath = project.basePath,
             target = target,
@@ -174,14 +178,15 @@ object DocSyncCliRunner {
             jsonFormat = true,
             noCache = noCache
         )
-        return execRedacted(project, svc.state.cliPath, spec, tokens)
+        return execRedacted(project, effectiveState.cliPath, spec, tokens, indicator)
     }
 
     fun runCheckJsonForFiles(
         project: Project,
         files: List<String>,
         target: ResolvedTarget? = null,
-        indicator: ProgressIndicator? = null
+        indicator: ProgressIndicator? = null,
+        stateOverride: DocSyncSettings.State? = null
     ): CliResult {
         val cleanFiles = files.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (cleanFiles.isEmpty()) {
@@ -189,7 +194,7 @@ object DocSyncCliRunner {
         }
 
         if (cleanFiles.size <= MAX_FILES_PER_BATCH) {
-            return runCheckJsonForFileBatch(project, cleanFiles, target, indicator)
+            return runCheckJsonForFileBatch(project, cleanFiles, target, indicator, stateOverride)
         }
 
         val batches = cleanFiles.chunked(MAX_FILES_PER_BATCH)
@@ -204,7 +209,7 @@ object DocSyncCliRunner {
                 return CliResult(EXIT_CODE_CANCELED, "", "Canceled")
             }
             indicator?.text2 = "批次 ${idx + 1}/${batches.size} (${batch.size} 个文件)..."
-            val res = runCheckJsonForFileBatch(project, batch, target, indicator)
+            val res = runCheckJsonForFileBatch(project, batch, target, indicator, stateOverride)
             if (res.exitCode == EXIT_CODE_CANCELED) {
                 return res
             }
@@ -244,13 +249,15 @@ object DocSyncCliRunner {
         project: Project,
         batchFiles: List<String>,
         target: ResolvedTarget?,
-        indicator: ProgressIndicator?
+        indicator: ProgressIndicator?,
+        stateOverride: DocSyncSettings.State? = null
     ): CliResult {
         val svc = DocSyncSettings.getInstance(project)
+        val effectiveState = stateOverride ?: svc.state
         val tokens = svc.loadTokens()
 
         val specWithAllowEmpty = buildCheckCommandSpec(
-            state = svc.state,
+            state = effectiveState,
             tokens = tokens,
             projectBasePath = project.basePath,
             target = target,
@@ -259,13 +266,13 @@ object DocSyncCliRunner {
             allowEmptyFiles = true
         )
 
-        var res = execRedacted(project, svc.state.cliPath, specWithAllowEmpty, tokens, indicator, timeoutMs = 30_000)
+        var res = execRedacted(project, effectiveState.cliPath, specWithAllowEmpty, tokens, indicator, timeoutMs = 30_000)
         if (res.exitCode == EXIT_CODE_CANCELED) return res
 
         val errMsg = (res.stderr + "\n" + res.stdout).lowercase()
         if (res.exitCode != 0 && errMsg.contains("unknown flag:") && errMsg.contains("--allow-empty-files")) {
             val fallbackSpec = buildCheckCommandSpec(
-                state = svc.state,
+                state = effectiveState,
                 tokens = tokens,
                 projectBasePath = project.basePath,
                 target = target,
@@ -273,7 +280,7 @@ object DocSyncCliRunner {
                 jsonFormat = true,
                 allowEmptyFiles = false
             )
-            res = execRedacted(project, svc.state.cliPath, fallbackSpec, tokens, indicator, timeoutMs = 30_000)
+            res = execRedacted(project, effectiveState.cliPath, fallbackSpec, tokens, indicator, timeoutMs = 30_000)
             if (res.exitCode == EXIT_CODE_CANCELED) return res
         }
 
@@ -312,10 +319,23 @@ object DocSyncCliRunner {
         syncTarget: Boolean = false,
         dryRun: Boolean = false,
         target: ResolvedTarget? = null,
-        fileFilter: String? = null
+        fileFilter: String? = null,
+        indicator: ProgressIndicator? = null,
+        stateOverride: DocSyncSettings.State? = null,
+        preExecCheck: (() -> String?)? = null
     ): CliResult {
         val filters = if (endpointFilter.isNullOrBlank()) emptyList() else listOf(endpointFilter)
-        return runPatchMultiple(project, filters, syncTarget, dryRun, target, fileFilter)
+        return runPatchMultiple(
+            project = project,
+            endpointFilters = filters,
+            syncTarget = syncTarget,
+            dryRun = dryRun,
+            target = target,
+            fileFilter = fileFilter,
+            indicator = indicator,
+            stateOverride = stateOverride,
+            preExecCheck = preExecCheck
+        )
     }
 
     fun runPatchMultiple(
@@ -325,10 +345,17 @@ object DocSyncCliRunner {
         dryRun: Boolean = false,
         target: ResolvedTarget? = null,
         fileFilter: String? = null,
-        indicator: ProgressIndicator? = null
+        indicator: ProgressIndicator? = null,
+        stateOverride: DocSyncSettings.State? = null,
+        preExecCheck: (() -> String?)? = null
     ): CliResult {
         val svc = DocSyncSettings.getInstance(project)
+        val effectiveState = stateOverride ?: svc.state
         val tokens = svc.loadTokens()
+        val abortReason = preExecCheck?.invoke()
+        if (!abortReason.isNullOrBlank()) {
+            return CliResult(EXIT_CODE_CONFIG_CHANGED, "", abortReason)
+        }
         val cleanFilters = endpointFilters.map { it.trim() }.filter { it.isNotEmpty() }
         var tempEndpointsFile: File? = null
         try {
@@ -341,7 +368,7 @@ object DocSyncCliRunner {
                 null
             }
             val spec = buildPatchCommandSpec(
-                state = svc.state,
+                state = effectiveState,
                 tokens = tokens,
                 projectBasePath = project.basePath,
                 target = target,
@@ -351,7 +378,7 @@ object DocSyncCliRunner {
                 dryRun = dryRun,
                 fileFilter = fileFilter
             )
-            return execRedacted(project, svc.state.cliPath, spec, tokens, indicator)
+            return execRedacted(project, effectiveState.cliPath, spec, tokens, indicator)
         } finally {
             tempEndpointsFile?.delete()
         }

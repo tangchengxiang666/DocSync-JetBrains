@@ -8,6 +8,7 @@ import com.docsync.jetbrains.settings.DocSyncSettings
 import com.docsync.jetbrains.settings.ResolvedTarget
 import com.docsync.jetbrains.ui.DocSyncPlatformSupport
 import com.docsync.jetbrains.ui.DocSyncToolWindowFactory
+import com.docsync.jetbrains.ui.EditorPreviewSyncSupport
 import com.docsync.jetbrains.ui.PatchPreviewDialog
 import com.intellij.codeInsight.daemon.LineMarkerInfo
 import com.intellij.codeInsight.daemon.LineMarkerProvider
@@ -48,17 +49,19 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
             DocSyncIcons.Logo,
             { "DocSync: ${endpoint.key} (点击检测漂移或同步到 $platformName)" },
             { mouseEvent, elt ->
-                val (target, controllerFile) = ApplicationManager.getApplication().runReadAction<Pair<ResolvedTarget, String?>> {
-                    resolveElementTarget(elt) to elt.containingFile?.virtualFile?.path
-                }
-                showActionPopup(mouseEvent, elt.project, endpoint, target, controllerFile)
+                val (moduleName, relPath, controllerFile) = ApplicationManager.getApplication()
+                    .runReadAction<Triple<String?, String?, String?>> {
+                        extractElementLocation(elt)
+                    }
+                val target = DocSyncSettings.getInstance(elt.project).resolveTarget(moduleName, relPath)
+                showActionPopup(mouseEvent, elt.project, endpoint, target, controllerFile, moduleName, relPath)
             },
             GutterIconRenderer.Alignment.LEFT,
             { "DocSync ${endpoint.key}" }
         )
     }
 
-    private fun resolveElementTarget(elt: PsiElement): ResolvedTarget {
+    private fun extractElementLocation(elt: PsiElement): Triple<String?, String?, String?> {
         val project = elt.project
         val moduleName = ModuleUtilCore.findModuleForPsiElement(elt)?.name
         val filePath = elt.containingFile?.virtualFile?.path
@@ -73,7 +76,7 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
         } else {
             filePath
         }
-        return DocSyncSettings.getInstance(project).resolveTarget(moduleName, relPath)
+        return Triple(moduleName, relPath, filePath)
     }
 
     private fun showActionPopup(
@@ -81,7 +84,9 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
         project: Project,
         endpoint: SpringEndpoint,
         target: ResolvedTarget,
-        controllerFile: String?
+        controllerFile: String?,
+        moduleName: String?,
+        relPath: String?
     ) {
         val settings = DocSyncSettings.getInstance(project)
         val platformName = settings.activePlatformDisplayName()
@@ -99,7 +104,7 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
         val step = object : BaseListPopupStep<EndpointAction>("DocSync · ${endpoint.key}$titleSuffix", actions) {
             override fun getTextFor(value: EndpointAction): String = when (value) {
                 EndpointAction.SYNC_TARGET -> if (canSync) {
-                    "同步当前接口到 $platformName (Sync to $platformName)"
+                    "同步当前接口到 $platformName"
                 } else {
                     "同步当前接口到 $platformName（不可用：${disabledReason ?: "未配置"}）"
                 }
@@ -122,7 +127,13 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
                             target = target,
                             fileFilter = controllerFile
                         )
-                        EndpointAction.PREVIEW_PATCH -> previewSingleEndpointPatch(project, endpoint, target, controllerFile)
+                        EndpointAction.PREVIEW_PATCH -> EditorPreviewSyncSupport.previewAndGuardedSync(
+                            project = project,
+                            endpointKey = endpoint.key,
+                            sourceFile = controllerFile,
+                            moduleName = moduleName,
+                            relativeFilePath = relPath
+                        )
                         EndpointAction.CHECK_DRIFT -> checkProjectDrift(project, endpoint, target, controllerFile)
                         EndpointAction.OPEN_SETTINGS ->
                             ShowSettingsUtil.getInstance().showSettingsDialog(project, "DocSync")
@@ -215,7 +226,9 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
                                     { syncSingleEndpoint(project, endpoint.key, target, controllerFile) }
                                 } else {
                                     null
-                                }
+                                },
+                                target = target,
+                                expectedEndpoints = listOf(endpoint.key)
                             ).show()
                         } else {
                             notifyCliError(project, "DocSync 生成补丁失败", res)
@@ -271,8 +284,8 @@ class SpringEndpointLineMarkerProvider : LineMarkerProvider {
     private enum class EndpointAction(val label: String, val icon: Icon) {
         SYNC_TARGET("同步当前接口", AllIcons.Actions.Upload),
         GENERATE_HTTP_REQUEST("生成 HTTP Client (.http) 调试请求", AllIcons.Actions.Execute),
-        PREVIEW_PATCH("预览 OpenAPI 3.0.3 补丁 (Preview Patch)", AllIcons.Actions.Preview),
-        CHECK_DRIFT("检测接口漂移 (Check Drift)", AllIcons.Actions.Find),
-        OPEN_SETTINGS("打开 DocSync 设置 (Settings)", AllIcons.General.Settings)
+        PREVIEW_PATCH("预览 OpenAPI 3.0.3 补丁", AllIcons.Actions.Preview),
+        CHECK_DRIFT("检测接口漂移", AllIcons.Actions.Find),
+        OPEN_SETTINGS("打开 DocSync 设置", AllIcons.General.Settings)
     }
 }
