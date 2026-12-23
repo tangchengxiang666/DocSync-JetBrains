@@ -7,11 +7,11 @@ import com.docsync.jetbrains.settings.ResolvedTarget
 import com.docsync.jetbrains.spring.DocSyncFileDriftState
 import com.docsync.jetbrains.spring.SpringEndpointLineMarkerProvider
 import com.intellij.codeInspection.LocalQuickFixAndIntentionActionOnPsiElement
-import com.intellij.openapi.editor.Editor
 import com.intellij.lang.annotation.AnnotationHolder
 import com.intellij.lang.annotation.Annotator
 import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.module.ModuleUtilCore
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressManager
@@ -33,6 +33,9 @@ class DocSyncDriftAnnotator : Annotator {
         val report = DocSyncFileDriftState.getInstance(project).getReport(vf) ?: return
 
         val document = PsiDocumentManager.getInstance(project).getDocument(psiFile) ?: return
+        val settings = DocSyncSettings.getInstance(project)
+        val platformName = settings.activePlatformDisplayName()
+        val canSync = settings.isSyncTargetConfigured()
         val target = resolveTarget(project, vf.path)
 
         for (ep in report.endpoints) {
@@ -60,7 +63,9 @@ class DocSyncDriftAnnotator : Annotator {
             val summary = buildDriftSummary(ep)
             val builder = holder.newAnnotation(severity, summary).range(range)
             if (!ep.isZombie && target != null) {
-                builder.withFix(DocSyncSyncEndpointQuickFix(anchor, ep, target, vf.path))
+                if (canSync) {
+                    builder.withFix(DocSyncSyncEndpointQuickFix(anchor, ep, target, vf.path, platformName))
+                }
                 builder.withFix(DocSyncPreviewPatchQuickFix(anchor, ep, target, vf.path))
             }
             builder.create()
@@ -93,21 +98,22 @@ private class DocSyncSyncEndpointQuickFix(
     element: PsiElement,
     private val drift: EndpointDrift,
     private val target: ResolvedTarget,
-    private val filePath: String
+    private val filePath: String,
+    private val platformName: String
 ) : LocalQuickFixAndIntentionActionOnPsiElement(element) {
 
-    override fun getText(): String = "DocSync: 同步此接口到 Apifox"
+    override fun getText(): String = "DocSync: 同步此接口到 $platformName"
 
     override fun getFamilyName(): String = text
 
     override fun startInWriteAction(): Boolean = false
 
     override fun invoke(project: Project, file: PsiFile, editor: Editor?, startElement: PsiElement, endElement: PsiElement) {
-        SpringEndpointLineMarkerProvider.syncSingleEndpointToApifox(
-            project,
-            com.docsync.jetbrains.spring.SpringEndpoint(drift.method.uppercase(), drift.path),
-            target,
-            filePath
+        SpringEndpointLineMarkerProvider.syncSingleEndpoint(
+            project = project,
+            endpointKey = drift.key,
+            target = target,
+            sourceFile = filePath
         )
     }
 }
@@ -127,6 +133,7 @@ private class DocSyncPreviewPatchQuickFix(
 
     override fun invoke(project: Project, file: PsiFile, editor: Editor?, startElement: PsiElement, endElement: PsiElement) {
         DocSyncPlatformSupport.saveAllDocumentsNow()
+        val canSync = DocSyncSettings.getInstance(project).isSyncTargetConfigured()
         ProgressManager.getInstance().run(object : Task.Backgroundable(
             project,
             "DocSync: 生成 ${drift.key} 补丁",
@@ -137,7 +144,7 @@ private class DocSyncPreviewPatchQuickFix(
                 val res = DocSyncCliRunner.runPatch(
                     project = project,
                     endpointFilter = drift.key,
-                    syncApifox = false,
+                    syncTarget = false,
                     target = target,
                     fileFilter = filePath
                 )
@@ -148,13 +155,17 @@ private class DocSyncPreviewPatchQuickFix(
                             project = project,
                             titleLabel = drift.key,
                             patchJson = res.stdout,
-                            onConfirmSync = {
-                                SpringEndpointLineMarkerProvider.syncSingleEndpointToApifox(
-                                    project,
-                                    com.docsync.jetbrains.spring.SpringEndpoint(drift.method.uppercase(), drift.path),
-                                    target,
-                                    filePath
-                                )
+                            onConfirmSync = if (canSync) {
+                                {
+                                    SpringEndpointLineMarkerProvider.syncSingleEndpoint(
+                                        project = project,
+                                        endpointKey = drift.key,
+                                        target = target,
+                                        sourceFile = filePath
+                                    )
+                                }
+                            } else {
+                                null
                             }
                         ).show()
                     } else {

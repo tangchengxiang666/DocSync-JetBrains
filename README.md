@@ -6,16 +6,17 @@
 
 **[DocSync](https://github.com/tangchengxiang666/DocSync)** 官方 JetBrains 全家桶可视化插件（支持 **IntelliJ IDEA / GoLand / PyCharm / WebStorm / Rider 2024.1+**）。
 
-无需启动后端服务，在 IDE 内直接检测代码与 OpenAPI / Swagger / Apifox 文档的字段级漂移，支持提交前破坏性变更门禁、一键生成 `.http` 调试请求，并安全增量同步回 Apifox。
+无需启动后端服务，在 IDE 内直接检测代码与 **Apifox / Postman / YApi / ApiPost / OpenAPI / Swagger** 文档的字段级漂移，支持提交前破坏性变更门禁、一键生成 `.http` 调试请求，并安全增量同步回目标文档平台。
 
 ## 核心功能
 
-- **Git 提交前契约门禁（Commit Check）**：在 Git Commit 面板内置「提交前检测 DocSync 接口漂移」开关，仅扫描本次待提交的受影响接口；发现 `BREAKING` 变更弹窗拦截，支持「一键同步到 Apifox 并提交」「查看比对面板 / Diff」「仍要提交」「取消提交」
+- **多文档平台双向支持**：全面支持 **Apifox**、**Postman**（本地 Collection v2.1 `.json` 免 Key 无损原位合并 & 远程 UID）、**YApi**（开放接口直连与 `good`/`normal`/`merge` 合并策略）、**ApiPost**（OpenAPI 网关直连）、本地 OpenAPI 文件（`--apply` 原位合并）与远程 Swagger/OpenAPI URL（只读对比），设置页内置异步「测试连接」与 `PasswordSafe` 独立加密凭据存储
+- **Git 提交前契约门禁（Commit Check）**：在 Git Commit 面板内置「提交前检测 DocSync 接口漂移」开关，仅扫描本次待提交的受影响接口；发现 `BREAKING` 变更弹窗拦截，支持「一键同步到目标平台并提交」「查看比对面板 / Diff」「仍要提交」「取消提交」
 - **跨语言一键生成 `.http` 调试请求**：在任意支持语言的 Gutter 图标或 ToolWindow 接口右键菜单一键生成 JetBrains HTTP Client `.http` 临时文件，自动展开请求体 JSON 示例（含循环 `$ref` 防护）、URL 编码与路径变量
 - **行内漂移波浪线与原生左右双栏 Diff**：在编辑器代码行内实时标出接口漂移并提供快捷修复，支持打开 IntelliJ 原生左右双栏 Schema Diff 对比代码与文档结构
 - **多语言行号 Gutter 图标**：覆盖 Spring Boot (Java/Kotlin)、Gin (Go)、FastAPI / Flask / Django (Python)、NestJS / Express (TS/JS)、ASP.NET Core (C#)，点击图标一键同步单个接口、生成 `.http`、预览补丁或检测漂移
-- **可视化接口比对面板 & 多模块分组同步**：按 `BREAKING` / `WARNING` / `ZOMBIE` 与模块范围筛选，双击接口直达方法、双击字段穿透泛型直达 DTO/VO 源码；支持 Spring Cloud / Maven / Gradle 多模块映射自动路由至对应 Apifox Module ID 与目录
-- **原生体验与开箱即用**：统一采用 IntelliJ 原生 `AllIcons` SVG 图标与深浅色主题自适应，内置 `docsync` CLI 一键安装/升级、版本防呆提示、`PasswordSafe` 加密存储及 MCP 一键配置
+- **可视化接口比对面板 & 多模块分组同步**：按 `BREAKING` / `WARNING` / `ZOMBIE` 与模块范围筛选，双击接口直达方法、双击字段穿透泛型直达 DTO/VO 源码；支持 Spring Cloud / Maven / Gradle 多模块映射自动路由至对应平台的模块/子项目 ID 与目标目录/分类
+- **原生体验与开箱即用**：统一采用 IntelliJ 原生 `AllIcons` SVG 图标与深浅色主题自适应，内置 `docsync` CLI 一键安装/升级、版本防呆提示、`PasswordSafe` 加密存储及多平台 MCP 一键配置
 
 ## 安装方式
 
@@ -29,6 +30,6 @@
 
 1. 打开 `Settings → Tools → DocSync`；
 2. 若本机未安装 CLI，点击 **一键安装 / 更新 CLI**（推荐搭配 `docsync v0.5.0+`）；
-3. 填写 OpenAPI 文件路径或 Apifox Project ID / Access Token，点击底部 **DocSync** 工具窗口开始扫描与同步。
+3. 选择文档源类型（Apifox / Postman / YApi / ApiPost / 本地 OpenAPI / 远程 URL / `.docsyncrc.yaml`），点击 **测试连接** 校验连通性后，即可在底部 **DocSync** 工具窗口开始扫描与同步。
 
 > 更多 CLI、CI/CD 与 MCP 详细文档请访问 **[DocSync 官网](https://docsync.tangchengxiang.win:8443)**。

@@ -34,24 +34,25 @@ intellijPlatform {
         name = "DocSync"
         version = project.version.toString()
         description = """
-            <p><b>DocSync</b> is a zero-runtime API specification drift detector and Apifox incremental sync plugin for JetBrains IDEs (IntelliJ IDEA, GoLand, PyCharm, WebStorm, Rider, etc.).</p>
+            <p><b>DocSync</b> is a zero-runtime API specification drift detector and multi-platform incremental sync plugin (Apifox, Postman, YApi, ApiPost &amp; OpenAPI) for JetBrains IDEs (IntelliJ IDEA, GoLand, PyCharm, WebStorm, Rider, etc.).</p>
             <h3>Key Features</h3>
             <ul>
+              <li><b>Multi-Platform Documentation Support</b>: Compare and incrementally sync with <b>Apifox</b>, <b>Postman</b> (local Collection v2.1 <code>.json</code> &amp; Postman Cloud API), <b>YApi</b> (self-hosted open API with smart merge), <b>ApiPost</b> (OpenAPI gateway), local OpenAPI 3.0 files (<code>--apply</code>), and remote Swagger/OpenAPI URLs.</li>
               <li><b>Multi-Framework Static Scanning (8 Frameworks)</b>: Spring Boot (Java &amp; Kotlin), Gin (Go), FastAPI, Flask &amp; Django (Python), NestJS &amp; Express (TypeScript/JS), and ASP.NET Core (C#) against Swagger 2.0, OpenAPI 3.0, and OpenAPI 3.1.</li>
               <li><b>Inline Drift Annotator &amp; Native Schema Diff</b>: Real-time squiggly underlines on drifted endpoints with quick-fix actions and native side-by-side OpenAPI Schema Diff viewer.</li>
               <li><b>Pre-Commit Contract Gate &amp; 1-Click <code>.http</code> Generation</b>: Block breaking API drifts before Git commit and generate ready-to-run JetBrains HTTP Client (<code>.http</code>) scratch requests across languages.</li>
-              <li><b>Visual Drift Explorer &amp; Multi-Module Routing</b>: Split-pane tool window with native IntelliJ icons showing Breaking / Warning / Zombie drifts, instant jump to controller or DTO/VO fields, and Spring Cloud multi-module Apifox routing.</li>
-              <li><b>Safe Incremental Apifox Sync</b>: Sync only changed endpoints with configurable overwrite strategies, reusable <code>components.schemas</code>, enum values, validation constraints, and field comments.</li>
+              <li><b>Visual Drift Explorer &amp; Multi-Module Routing</b>: Split-pane tool window with native IntelliJ icons showing Breaking / Warning / Zombie drifts, instant jump to controller or DTO/VO fields, and Spring Cloud multi-module routing across platforms.</li>
+              <li><b>Safe Incremental Sync &amp; Credential Security</b>: Sync only changed endpoints with configurable overwrite/merge strategies, encrypted <code>PasswordSafe</code> token storage, and live connection testing in settings.</li>
             </ul>
             <p>Requires the open-source <code>docsync</code> CLI (can be downloaded or upgraded in one click from the plugin settings).</p>
         """.trimIndent()
         changeNotes = """
             <ul>
+              <li>Added full multi-platform support for <b>Postman</b> (local Collection v2.1 &amp; remote UID), <b>YApi</b>, and <b>ApiPost</b> alongside Apifox and OpenAPI, with encrypted <code>PasswordSafe</code> credentials and live connection testing.</li>
+              <li>Dynamic platform-aware UI across ToolWindow, Gutter actions, QuickFixes, Save Drift Banner, and Git Pre-Commit Gate, with clear disabled states and tooltips for read-only sources.</li>
               <li>Added Git Pre-Commit Contract Gate to intercept breaking API drifts before committing.</li>
               <li>Added 1-click JetBrains HTTP Client (<code>.http</code>) scratch request generation from endpoint gutter actions across supported languages.</li>
               <li>Added inline drift squiggly underlines with quick-fix intentions and native side-by-side OpenAPI Schema Diff viewer.</li>
-              <li>Unified plugin UI with native IntelliJ <code>AllIcons</code> and added dark-theme plugin icon support.</li>
-              <li>Expanded documentation and support for Rider (ASP.NET Core) and Django alongside existing frameworks.</li>
             </ul>
         """.trimIndent()
         vendor {

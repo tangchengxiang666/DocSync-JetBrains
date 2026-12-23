@@ -220,6 +220,14 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
 
     init {
         refreshModuleScopeOptions()
+        DocSyncSettings.getInstance(project).preloadTokensAsync {
+            ApplicationManager.getApplication().invokeLater {
+                if (!project.isDisposed) {
+                    updateSelectionButtons()
+                    renderSelectedDetail()
+                }
+            }
+        }
 
         val scanAllBtn = JButton("全量扫描", AllIcons.Actions.Find).apply {
             addActionListener { runScan(gitDiffBase = null) }
@@ -246,6 +254,14 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
             addActionListener {
                 ShowSettingsUtil.getInstance().showSettingsDialog(project, "DocSync")
                 refreshModuleScopeOptions()
+                DocSyncSettings.getInstance(project).preloadTokensAsync {
+                    ApplicationManager.getApplication().invokeLater {
+                        if (!project.isDisposed) {
+                            updateSelectionButtons()
+                            renderSelectedDetail()
+                        }
+                    }
+                }
             }
         }
 
@@ -331,7 +347,13 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                         add(JMenuItem("预览 OpenAPI 补丁", AllIcons.Actions.Preview).apply {
                             addActionListener { previewEndpoints(listOf(ep.key), ep.key, explicitTarget = epRow.target) }
                         })
-                        add(JMenuItem("同步此接口到 Apifox", AllIcons.Actions.Upload).apply {
+                        val settings = DocSyncSettings.getInstance(project)
+                        val platformName = settings.activePlatformDisplayName()
+                        val canSync = settings.isSyncTargetConfigured()
+                        val disabledReason = settings.syncDisabledReason()
+                        add(JMenuItem("同步此接口到 $platformName", AllIcons.Actions.Upload).apply {
+                            isEnabled = canSync
+                            toolTipText = if (canSync) "同步此接口到 $platformName" else disabledReason
                             addActionListener { syncEndpointsWithConfirm(listOf(ep.key), explicitTarget = epRow.target) }
                         })
                     }
@@ -882,8 +904,18 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
 
     private fun updateSelectionButtons() {
         val count = allRows.count { it.selected && !it.drift.isZombie }
+        val settings = DocSyncSettings.getInstance(project)
+        val platformName = settings.activePlatformDisplayName()
+        val canSync = settings.isSyncTargetConfigured()
+        val disabledReason = settings.syncDisabledReason()
+
         syncSelectedBtn.text = "同步已勾选 ($count)"
-        syncSelectedBtn.isEnabled = count > 0
+        syncSelectedBtn.isEnabled = count > 0 && canSync
+        syncSelectedBtn.toolTipText = when {
+            !canSync -> disabledReason ?: "当前文档源不支持直接同步"
+            count == 0 -> "请先勾选至少一个非僵尸接口"
+            else -> "增量同步已勾选的 $count 个接口到 $platformName"
+        }
         previewSelectedBtn.isEnabled = count > 0
 
         val selectable = visibleRows.filter { !it.drift.isZombie }
@@ -909,9 +941,19 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         val modTag = if (row.moduleName.isNotBlank()) "  (${row.moduleName})" else ""
         detailTitleLabel.text = "${ep.method} ${ep.path}$modTag  [${localizeSeverity(if (row.synced) "SYNCED" else ep.severity)}]  (${ep.items.size} 处差异)"
         detailTitleLabel.cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        val settings = DocSyncSettings.getInstance(project)
+        val platformName = settings.activePlatformDisplayName()
+        val canSync = settings.isSyncTargetConfigured()
+        val disabledReason = settings.syncDisabledReason()
+
         detailJumpBtn.isEnabled = !ep.isZombie
         detailCopyPathBtn.isEnabled = true
-        detailSyncOneBtn.isEnabled = !ep.isZombie
+        detailSyncOneBtn.isEnabled = !ep.isZombie && canSync
+        detailSyncOneBtn.toolTipText = when {
+            ep.isZombie -> "僵尸接口无法从代码生成同步补丁"
+            !canSync -> disabledReason ?: "当前文档源不支持直接同步"
+            else -> "增量同步此接口到 $platformName"
+        }
         detailPreviewOneBtn.isEnabled = !ep.isZombie
         detailDiffBtn.isEnabled = true
 
@@ -1008,25 +1050,76 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         syncEndpointsWithConfirm(selectedRows.map { it.drift.key })
     }
 
+    private fun describePlatformTarget(
+        settings: DocSyncSettings,
+        target: ResolvedTarget?
+    ): List<String> {
+        val s = settings.state
+        val platformKey = settings.activePlatformKey()
+        val lines = mutableListOf<String>()
+        when (platformKey) {
+            "apifox" -> {
+                val modId = target?.apifoxModuleId?.ifBlank { null } ?: s.apifoxModuleId
+                val folderId = target?.apifoxTargetFolderId?.ifBlank { null } ?: s.apifoxTargetFolderId
+                if (s.apifoxProjectId.isNotBlank()) lines.add("Apifox 项目 ID：${s.apifoxProjectId}")
+                if (modId.isNotBlank()) lines.add("Apifox 模块 ID：$modId")
+                if (folderId.isNotBlank()) lines.add("Apifox 目标目录：$folderId")
+            }
+            "postman" -> {
+                val folder = target?.apifoxTargetFolderId?.ifBlank { null } ?: s.postmanTargetFolder
+                if (s.postmanCollection.isNotBlank()) lines.add("Postman Collection：${s.postmanCollection}")
+                if (folder.isNotBlank()) lines.add("Postman 目标目录：$folder")
+            }
+            "yapi" -> {
+                val proj = target?.apifoxModuleId?.ifBlank { null } ?: s.yapiProjectId
+                val cat = target?.apifoxTargetFolderId?.ifBlank { null } ?: s.yapiCat
+                if (s.yapiUrl.isNotBlank()) lines.add("YApi 服务地址：${s.yapiUrl}")
+                if (proj.isNotBlank()) lines.add("YApi 项目 ID：$proj")
+                if (cat.isNotBlank()) lines.add("YApi 目标分类：$cat")
+                if (s.yapiMerge.isNotBlank()) lines.add("YApi 合并策略：${s.yapiMerge}")
+            }
+            "apipost" -> {
+                val folder = target?.apifoxTargetFolderId?.ifBlank { null } ?: s.apipostTargetFolder
+                if (s.apipostProjectId.isNotBlank()) lines.add("ApiPost 项目 ID：${s.apipostProjectId}")
+                if (folder.isNotBlank()) lines.add("ApiPost 目标目录：$folder")
+            }
+            "spec" -> {
+                if (s.specPath.isNotBlank()) lines.add("本地 OpenAPI 文件：${s.specPath}")
+            }
+        }
+        return lines
+    }
+
     private fun syncGroupedRowsWithConfirm(grouped: Map<ResolvedTarget?, List<EndpointRow>>) {
         val totalCount = grouped.values.sumOf { it.size }
-        val s = DocSyncSettings.getInstance(project).state
+        val settings = DocSyncSettings.getInstance(project)
+        val s = settings.state
+        val platformName = settings.activePlatformDisplayName()
+        val platformKey = settings.activePlatformKey()
         val summary = buildString {
-            appendLine("确认按多模块映射分组，将以下 $totalCount 个接口安全增量同步到 Apifox？")
+            appendLine("确认按多模块映射分组，将以下 $totalCount 个接口安全增量同步到 $platformName？")
             appendLine()
             for ((target, rows) in grouped) {
                 val label = target?.matchedRule ?: "默认模块"
-                val modId = target?.apifoxModuleId?.ifBlank { null } ?: s.apifoxModuleId.ifBlank { "默认" }
-                appendLine("  • [$label] ${rows.size} 个接口 → Apifox 模块: $modId")
+                val dest = when (platformKey) {
+                    "apifox" -> "Apifox 模块: ${target?.apifoxModuleId?.ifBlank { null } ?: s.apifoxModuleId.ifBlank { "默认" }}"
+                    "postman" -> "Postman 目录: ${target?.apifoxTargetFolderId?.ifBlank { null } ?: s.postmanTargetFolder.ifBlank { "根目录" }}"
+                    "yapi" -> "YApi 分类: ${target?.apifoxTargetFolderId?.ifBlank { null } ?: s.yapiCat.ifBlank { "默认" }}"
+                    "apipost" -> "ApiPost 目录: ${target?.apifoxTargetFolderId?.ifBlank { null } ?: s.apipostTargetFolder.ifBlank { "默认" }}"
+                    else -> platformName
+                }
+                appendLine("  • [$label] ${rows.size} 个接口 → $dest")
             }
             appendLine()
-            if (s.apifoxProjectId.isNotBlank()) appendLine("Apifox 项目 ID：${s.apifoxProjectId}")
-            appendLine("（将按模块自动分组同步，不会覆盖 Apifox 中未改动的接口）")
+            for (line in describePlatformTarget(settings, null)) {
+                appendLine(line)
+            }
+            appendLine("（将按模块自动分组同步，不会覆盖 $platformName 中未改动的接口）")
         }
         val choice = Messages.showYesNoDialog(
             project,
             summary,
-            "确认分组增量同步到 Apifox",
+            "确认分组增量同步到 $platformName",
             "确认同步",
             "取消",
             Messages.getQuestionIcon()
@@ -1036,7 +1129,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
 
         ProgressManager.getInstance().run(object : Task.Backgroundable(
             project,
-            "DocSync: 正在分组同步 $totalCount 个接口到 Apifox...",
+            "DocSync: 正在分组同步 $totalCount 个接口到 $platformName...",
             true
         ) {
             override fun run(indicator: ProgressIndicator) {
@@ -1053,7 +1146,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                     val res = DocSyncCliRunner.runPatchMultiple(
                         project = project,
                         endpointFilters = rows.map { it.drift.key },
-                        syncApifox = true,
+                        syncTarget = true,
                         dryRun = false,
                         target = target
                     )
@@ -1074,9 +1167,9 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                     if (failedLogs.isEmpty()) {
                         NotificationGroupManager.getInstance()
                             .getNotificationGroup("DocSync Notifications")
-                            .createNotification("DocSync 分组同步成功", "已按模块映射成功同步 ${syncedRows.size} 个接口到 Apifox。", NotificationType.INFORMATION)
+                            .createNotification("DocSync 分组同步成功", "已按模块映射成功同步 ${syncedRows.size} 个接口到 $platformName。", NotificationType.INFORMATION)
                             .notify(project)
-                        summaryLabel.text = "✓ 已分组同步 ${syncedRows.size} 个接口到 Apifox"
+                        summaryLabel.text = "✓ 已分组同步 ${syncedRows.size} 个接口到 $platformName"
                     } else {
                         DocSyncToolWindowFactory.showOutput(
                             project,
@@ -1099,28 +1192,27 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
         explicitTarget: ResolvedTarget? = null
     ) {
         val target = explicitTarget ?: resolveSelectedScopeTarget()
-        val s = DocSyncSettings.getInstance(project).state
-        val modId = target?.apifoxModuleId?.ifBlank { null } ?: s.apifoxModuleId
-        val folderId = target?.apifoxTargetFolderId?.ifBlank { null } ?: s.apifoxTargetFolderId
+        val settings = DocSyncSettings.getInstance(project)
+        val platformName = settings.activePlatformDisplayName()
 
         val previewList = endpointKeys.take(8).joinToString("\n") { "  • $it" } +
             if (endpointKeys.size > 8) "\n  ... 等共 ${endpointKeys.size} 个接口" else ""
 
         val targetInfo = buildString {
-            appendLine("确认将以下 ${endpointKeys.size} 个接口安全增量同步到 Apifox？")
+            appendLine("确认将以下 ${endpointKeys.size} 个接口安全增量同步到 $platformName？")
             appendLine()
             appendLine(previewList)
             appendLine()
-            if (s.apifoxProjectId.isNotBlank()) appendLine("Apifox 项目 ID：${s.apifoxProjectId}")
-            if (modId.isNotBlank()) appendLine("Apifox 模块 ID：$modId")
-            if (folderId.isNotBlank()) appendLine("Apifox 目标目录：$folderId")
-            appendLine("（仅增量更新选中接口，不会覆盖 Apifox 中未改动的接口）")
+            for (line in describePlatformTarget(settings, target)) {
+                appendLine(line)
+            }
+            appendLine("（仅增量更新选中接口，不会覆盖 $platformName 中未改动的接口）")
         }
 
         val choice = Messages.showYesNoDialog(
             project,
             targetInfo,
-            "确认增量同步到 Apifox",
+            "确认增量同步到 $platformName",
             "确认同步",
             "取消",
             Messages.getQuestionIcon()
@@ -1130,29 +1222,29 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
 
         ProgressManager.getInstance().run(object : Task.Backgroundable(
             project,
-            "DocSync: 正在同步 ${endpointKeys.size} 个接口到 Apifox...",
+            "DocSync: 正在同步 ${endpointKeys.size} 个接口到 $platformName...",
             true
         ) {
             override fun run(indicator: ProgressIndicator) {
                 indicator.isIndeterminate = true
-                indicator.text = "正在生成补丁并增量同步 ${endpointKeys.size} 个接口..."
+                indicator.text = "正在生成补丁并增量同步 ${endpointKeys.size} 个接口到 $platformName..."
                 val res = DocSyncCliRunner.runPatchMultiple(
                     project = project,
                     endpointFilters = endpointKeys,
-                    syncApifox = true,
+                    syncTarget = true,
                     dryRun = false,
                     target = target
                 )
                 ApplicationManager.getApplication().invokeLater {
                     if (res.exitCode == 0) {
-                        val detail = res.stderr.ifBlank { "已成功同步 ${endpointKeys.size} 个接口到 Apifox。" }
+                        val detail = res.stderr.ifBlank { "已成功同步 ${endpointKeys.size} 个接口到 $platformName。" }
                         NotificationGroupManager.getInstance()
                             .getNotificationGroup("DocSync Notifications")
                             .createNotification("DocSync 批量同步成功", detail, NotificationType.INFORMATION)
                             .notify(project)
                         DocSyncToolWindowFactory.appendOutput(
                             project,
-                            "[BATCH SYNC OK] (${endpointKeys.size} endpoints)\n$detail\n"
+                            "[BATCH SYNC OK] (${endpointKeys.size} endpoints → $platformName)\n$detail\n"
                         )
                         // Fast local status update instead of blocking on a full re-scan
                         val syncedSet = endpointKeys.toSet()
@@ -1164,7 +1256,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                         }
                         endpointTableModel.fireTableDataChanged()
                         updateSelectionButtons()
-                        summaryLabel.text = "✓ 已同步 ${endpointKeys.size} 个接口到 Apifox（可点击「全量扫描」随时刷新）"
+                        summaryLabel.text = "✓ 已同步 ${endpointKeys.size} 个接口到 $platformName（可点击「全量扫描」随时刷新）"
                     } else {
                         DocSyncPlatformSupport.notifyCliError(project, "DocSync 批量同步失败", res)
                         val err = res.stderr.ifBlank { res.stdout }
@@ -1182,6 +1274,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
     ) {
         DocSyncPlatformSupport.saveAllDocumentsNow()
         val target = explicitTarget ?: resolveSelectedScopeTarget()
+        val canSync = DocSyncSettings.getInstance(project).isSyncTargetConfigured()
         ProgressManager.getInstance().run(object : Task.Backgroundable(
             project,
             "DocSync: 正在生成 $titleLabel OpenAPI 补丁...",
@@ -1192,7 +1285,7 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                 val res = DocSyncCliRunner.runPatchMultiple(
                     project = project,
                     endpointFilters = endpointKeys,
-                    syncApifox = false,
+                    syncTarget = false,
                     target = target
                 )
                 ApplicationManager.getApplication().invokeLater {
@@ -1201,7 +1294,11 @@ private class DriftBoardPanel(private val project: Project) : JPanel(BorderLayou
                             project = project,
                             titleLabel = titleLabel,
                             patchJson = res.stdout,
-                            onConfirmSync = { syncEndpointsWithConfirm(endpointKeys, explicitTarget = target) }
+                            onConfirmSync = if (canSync) {
+                                { syncEndpointsWithConfirm(endpointKeys, explicitTarget = target) }
+                            } else {
+                                null
+                            }
                         ).show()
                     } else {
                         DocSyncPlatformSupport.notifyCliError(project, "DocSync 生成补丁失败", res)

@@ -1,6 +1,7 @@
 package com.docsync.jetbrains.cli
 
 import com.docsync.jetbrains.settings.DocSyncSettings
+import com.docsync.jetbrains.settings.PlatformTokens
 import com.docsync.jetbrains.settings.ResolvedTarget
 import com.google.gson.Gson
 import com.intellij.execution.configurations.GeneralCommandLine
@@ -16,6 +17,11 @@ data class CliResult(
     val stderr: String
 )
 
+data class CommandSpec(
+    val args: List<String>,
+    val env: Map<String, String>
+)
+
 object DocSyncCliRunner {
 
     const val EXIT_CODE_CANCELED = 130
@@ -23,6 +29,29 @@ object DocSyncCliRunner {
     private const val EMPTY_REPORT_JSON =
         """{"checkedEndpoints":0,"driftedEndpoints":0,"breakingCount":0,"warningCount":0,"zombieCount":0,"endpoints":[]}"""
     private val gson = Gson()
+
+    private val OUTDATED_FLAG_TOKENS = listOf(
+        "--check-descriptions",
+        "--target-folder-path",
+        "--apifox-overwrite",
+        "--endpoints-file",
+        "--file",
+        "--no-cache",
+        "--allow-empty-files",
+        "--postman-collection",
+        "--postman-base-url",
+        "--sync-postman",
+        "--yapi-url",
+        "--yapi-project",
+        "--yapi-cat",
+        "--yapi-merge",
+        "--sync-yapi",
+        "--apipost-project",
+        "--apipost-url",
+        "--apipost-overwrite",
+        "--sync-apipost",
+        "--sync"
+    )
 
     fun resolveExecutable(configured: String): String {
         val raw = configured.trim().ifBlank { "docsync" }
@@ -66,15 +95,7 @@ object DocSyncCliRunner {
         if (msg.contains("unknown command \"export\"") || msg.contains("unknown command 'export'")) {
             return true
         }
-        return msg.contains("unknown flag:") && (
-            msg.contains("--check-descriptions") ||
-                msg.contains("--target-folder-path") ||
-                msg.contains("--apifox-overwrite") ||
-                msg.contains("--endpoints-file") ||
-                msg.contains("--file") ||
-                msg.contains("--no-cache") ||
-                msg.contains("--allow-empty-files")
-            )
+        return msg.contains("unknown flag:") && OUTDATED_FLAG_TOKENS.any { msg.contains(it) }
     }
 
     fun isMatchedZeroEndpointsError(result: CliResult): Boolean {
@@ -87,6 +108,30 @@ object DocSyncCliRunner {
         return exec(project, cliPath, listOf("--version"), emptyMap())
     }
 
+    /**
+     * Tests connectivity against a live (possibly unsaved) document source configuration with --no-cache.
+     * Must be invoked off EDT.
+     */
+    fun testDocSourceConnection(
+        project: Project,
+        state: DocSyncSettings.State,
+        tokens: PlatformTokens,
+        indicator: ProgressIndicator? = null
+    ): CliResult {
+        val spec = buildCheckCommandSpec(
+            state = state,
+            tokens = tokens,
+            projectBasePath = project.basePath,
+            jsonFormat = true,
+            noCache = true
+        )
+        val raw = exec(project, state.cliPath, spec.args, spec.env, indicator, timeoutMs = 30_000)
+        return raw.copy(
+            stdout = redactSecrets(raw.stdout, tokens),
+            stderr = redactSecrets(raw.stderr, tokens)
+        )
+    }
+
     fun runCheck(
         project: Project,
         gitDiffBase: String? = null,
@@ -94,17 +139,19 @@ object DocSyncCliRunner {
         fileFilter: String? = null
     ): CliResult {
         val svc = DocSyncSettings.getInstance(project)
-        val s = svc.state
-        val args = mutableListOf("check", "--no-color")
-        appendCommonFlags(project, args, svc, target, syncApifox = false)
-        if (!fileFilter.isNullOrBlank()) {
-            args.addAll(listOf("--file", fileFilter.trim()))
-        }
-        if (!gitDiffBase.isNullOrBlank()) {
-            args.addAll(listOf("--git-diff", gitDiffBase.trim()))
-        }
-        val env = buildEnv(svc)
-        return exec(project, s.cliPath, args, env)
+        val tokens = svc.loadTokens()
+        val files = if (fileFilter.isNullOrBlank()) emptyList() else listOf(fileFilter.trim())
+        val spec = buildCheckCommandSpec(
+            state = svc.state,
+            tokens = tokens,
+            projectBasePath = project.basePath,
+            target = target,
+            gitDiffBase = gitDiffBase,
+            fileFilters = files,
+            jsonFormat = false,
+            noCache = false
+        )
+        return execRedacted(project, svc.state.cliPath, spec, tokens)
     }
 
     fun runCheckJson(
@@ -115,20 +162,19 @@ object DocSyncCliRunner {
         fileFilter: String? = null
     ): CliResult {
         val svc = DocSyncSettings.getInstance(project)
-        val s = svc.state
-        val args = mutableListOf("check", "--format", "json", "--fail-on", "none")
-        appendCommonFlags(project, args, svc, target, syncApifox = false)
-        if (!fileFilter.isNullOrBlank()) {
-            args.addAll(listOf("--file", fileFilter.trim()))
-        }
-        if (noCache) {
-            args.add("--no-cache")
-        }
-        if (!gitDiffBase.isNullOrBlank()) {
-            args.addAll(listOf("--git-diff", gitDiffBase.trim()))
-        }
-        val env = buildEnv(svc)
-        return exec(project, s.cliPath, args, env)
+        val tokens = svc.loadTokens()
+        val files = if (fileFilter.isNullOrBlank()) emptyList() else listOf(fileFilter.trim())
+        val spec = buildCheckCommandSpec(
+            state = svc.state,
+            tokens = tokens,
+            projectBasePath = project.basePath,
+            target = target,
+            gitDiffBase = gitDiffBase,
+            fileFilters = files,
+            jsonFormat = true,
+            noCache = noCache
+        )
+        return execRedacted(project, svc.state.cliPath, spec, tokens)
     }
 
     fun runCheckJsonForFiles(
@@ -201,27 +247,33 @@ object DocSyncCliRunner {
         indicator: ProgressIndicator?
     ): CliResult {
         val svc = DocSyncSettings.getInstance(project)
-        val s = svc.state
-        val env = buildEnv(svc)
+        val tokens = svc.loadTokens()
 
-        fun buildArgs(includeAllowEmpty: Boolean): List<String> {
-            val args = mutableListOf("check", "--format", "json", "--fail-on", "none")
-            if (includeAllowEmpty) {
-                args.add("--allow-empty-files")
-            }
-            appendCommonFlags(project, args, svc, target, syncApifox = false)
-            for (f in batchFiles) {
-                args.addAll(listOf("--file", f))
-            }
-            return args
-        }
+        val specWithAllowEmpty = buildCheckCommandSpec(
+            state = svc.state,
+            tokens = tokens,
+            projectBasePath = project.basePath,
+            target = target,
+            fileFilters = batchFiles,
+            jsonFormat = true,
+            allowEmptyFiles = true
+        )
 
-        var res = exec(project, s.cliPath, buildArgs(includeAllowEmpty = true), env, indicator, timeoutMs = 30_000)
+        var res = execRedacted(project, svc.state.cliPath, specWithAllowEmpty, tokens, indicator, timeoutMs = 30_000)
         if (res.exitCode == EXIT_CODE_CANCELED) return res
 
         val errMsg = (res.stderr + "\n" + res.stdout).lowercase()
         if (res.exitCode != 0 && errMsg.contains("unknown flag:") && errMsg.contains("--allow-empty-files")) {
-            res = exec(project, s.cliPath, buildArgs(includeAllowEmpty = false), env, indicator, timeoutMs = 30_000)
+            val fallbackSpec = buildCheckCommandSpec(
+                state = svc.state,
+                tokens = tokens,
+                projectBasePath = project.basePath,
+                target = target,
+                fileFilters = batchFiles,
+                jsonFormat = true,
+                allowEmptyFiles = false
+            )
+            res = execRedacted(project, svc.state.cliPath, fallbackSpec, tokens, indicator, timeoutMs = 30_000)
             if (res.exitCode == EXIT_CODE_CANCELED) return res
         }
 
@@ -241,7 +293,7 @@ object DocSyncCliRunner {
         val svc = DocSyncSettings.getInstance(project)
         val s = svc.state
         val args = mutableListOf("export", "--format", "json")
-        appendSrcFlag(project, args, svc, target)
+        appendSrcFlag(project.basePath, args, s, target)
         if (!fileFilter.isNullOrBlank()) {
             args.addAll(listOf("--file", fileFilter.trim()))
         }
@@ -257,123 +309,308 @@ object DocSyncCliRunner {
     fun runPatch(
         project: Project,
         endpointFilter: String? = null,
-        syncApifox: Boolean = false,
+        syncTarget: Boolean = false,
         dryRun: Boolean = false,
         target: ResolvedTarget? = null,
         fileFilter: String? = null
     ): CliResult {
         val filters = if (endpointFilter.isNullOrBlank()) emptyList() else listOf(endpointFilter)
-        return runPatchMultiple(project, filters, syncApifox, dryRun, target, fileFilter)
+        return runPatchMultiple(project, filters, syncTarget, dryRun, target, fileFilter)
     }
 
     fun runPatchMultiple(
         project: Project,
         endpointFilters: List<String>,
-        syncApifox: Boolean = false,
+        syncTarget: Boolean = false,
         dryRun: Boolean = false,
         target: ResolvedTarget? = null,
         fileFilter: String? = null,
         indicator: ProgressIndicator? = null
     ): CliResult {
         val svc = DocSyncSettings.getInstance(project)
-        val s = svc.state
-        val args = mutableListOf("patch", "--format", "json")
-        appendCommonFlags(project, args, svc, target, syncApifox = syncApifox)
-        if (!fileFilter.isNullOrBlank()) {
-            args.addAll(listOf("--file", fileFilter.trim()))
-        }
+        val tokens = svc.loadTokens()
         val cleanFilters = endpointFilters.map { it.trim() }.filter { it.isNotEmpty() }
         var tempEndpointsFile: File? = null
         try {
-            if (cleanFilters.size > 20) {
+            val endpointsFilePath = if (cleanFilters.size > 20) {
                 val f = File.createTempFile("docsync-endpoints-", ".txt")
                 f.writeText(cleanFilters.joinToString("\n") + "\n", StandardCharsets.UTF_8)
                 tempEndpointsFile = f
-                args.addAll(listOf("--endpoints-file", f.absolutePath))
+                f.absolutePath
             } else {
-                for (ep in cleanFilters) {
-                    args.addAll(listOf("--endpoints", ep))
-                }
+                null
             }
-            if (syncApifox) {
-                args.add("--sync-apifox")
-                if (dryRun) args.add("--dry-run")
-                val folderVal = (target?.apifoxTargetFolderId?.ifBlank { null } ?: s.apifoxTargetFolderId).trim()
-                if (folderVal.isNotBlank()) {
-                    if (folderVal.all { it.isDigit() }) {
-                        args.addAll(listOf("--target-folder", folderVal))
-                    } else {
-                        args.addAll(listOf("--target-folder-path", folderVal))
-                    }
-                }
-                val overwrite = s.apifoxOverwriteBehavior.trim().uppercase()
-                if (overwrite.isNotBlank() && overwrite != "OVERWRITE_EXISTING") {
-                    args.addAll(listOf("--apifox-overwrite", overwrite))
-                }
-            }
-            val env = buildEnv(svc)
-            return exec(project, s.cliPath, args, env, indicator)
+            val spec = buildPatchCommandSpec(
+                state = svc.state,
+                tokens = tokens,
+                projectBasePath = project.basePath,
+                target = target,
+                endpointFilters = if (endpointsFilePath == null) cleanFilters else emptyList(),
+                endpointsFilePath = endpointsFilePath,
+                syncTarget = syncTarget,
+                dryRun = dryRun,
+                fileFilter = fileFilter
+            )
+            return execRedacted(project, svc.state.cliPath, spec, tokens, indicator)
         } finally {
             tempEndpointsFile?.delete()
         }
     }
 
+    fun buildCheckCommandSpec(
+        state: DocSyncSettings.State,
+        tokens: PlatformTokens,
+        projectBasePath: String?,
+        target: ResolvedTarget? = null,
+        gitDiffBase: String? = null,
+        fileFilters: List<String> = emptyList(),
+        jsonFormat: Boolean = false,
+        noCache: Boolean = false,
+        allowEmptyFiles: Boolean = false
+    ): CommandSpec {
+        val args = if (jsonFormat) {
+            mutableListOf("check", "--format", "json", "--fail-on", "none")
+        } else {
+            mutableListOf("check", "--no-color")
+        }
+        if (allowEmptyFiles) {
+            args.add("--allow-empty-files")
+        }
+        appendCommonFlags(projectBasePath, args, state, target, syncTarget = false)
+        for (f in fileFilters) {
+            val trimmed = f.trim()
+            if (trimmed.isNotEmpty()) {
+                args.addAll(listOf("--file", trimmed))
+            }
+        }
+        if (noCache) {
+            args.add("--no-cache")
+        }
+        if (!gitDiffBase.isNullOrBlank()) {
+            args.addAll(listOf("--git-diff", gitDiffBase.trim()))
+        }
+        return CommandSpec(args = args, env = buildEnv(tokens))
+    }
+
+    fun buildPatchCommandSpec(
+        state: DocSyncSettings.State,
+        tokens: PlatformTokens,
+        projectBasePath: String?,
+        target: ResolvedTarget? = null,
+        endpointFilters: List<String> = emptyList(),
+        endpointsFilePath: String? = null,
+        syncTarget: Boolean = false,
+        dryRun: Boolean = false,
+        fileFilter: String? = null
+    ): CommandSpec {
+        val args = mutableListOf("patch", "--format", "json")
+        appendCommonFlags(projectBasePath, args, state, target, syncTarget = syncTarget)
+        if (!fileFilter.isNullOrBlank()) {
+            args.addAll(listOf("--file", fileFilter.trim()))
+        }
+        if (!endpointsFilePath.isNullOrBlank()) {
+            args.addAll(listOf("--endpoints-file", endpointsFilePath))
+        } else {
+            for (ep in endpointFilters) {
+                val trimmed = ep.trim()
+                if (trimmed.isNotEmpty()) {
+                    args.addAll(listOf("--endpoints", trimmed))
+                }
+            }
+        }
+        if (syncTarget) {
+            val sourceType = DocSyncSettings.effectiveCliSourceType(state, projectBasePath)
+            when (sourceType) {
+                "apifox" -> {
+                    args.add("--sync-apifox")
+                    if (dryRun) args.add("--dry-run")
+                    val folderVal = (target?.apifoxTargetFolderId?.ifBlank { null } ?: state.apifoxTargetFolderId).trim()
+                    if (folderVal.isNotBlank()) {
+                        if (folderVal.all { it.isDigit() }) {
+                            args.addAll(listOf("--target-folder", folderVal))
+                        } else {
+                            args.addAll(listOf("--target-folder-path", folderVal))
+                        }
+                    }
+                    val overwrite = state.apifoxOverwriteBehavior.trim().uppercase()
+                    if (overwrite.isNotBlank() && overwrite != "OVERWRITE_EXISTING") {
+                        args.addAll(listOf("--apifox-overwrite", overwrite))
+                    }
+                }
+                "postman" -> {
+                    args.add("--sync-postman")
+                    if (dryRun) args.add("--dry-run")
+                    val folderVal = (target?.apifoxTargetFolderId?.ifBlank { null } ?: state.postmanTargetFolder).trim()
+                    if (folderVal.isNotBlank()) {
+                        args.addAll(listOf("--target-folder-path", folderVal))
+                    }
+                }
+                "yapi" -> {
+                    args.add("--sync-yapi")
+                    if (dryRun) args.add("--dry-run")
+                    val mergeMode = state.yapiMerge.trim().lowercase()
+                    if (mergeMode.isNotBlank()) {
+                        args.addAll(listOf("--yapi-merge", mergeMode))
+                    }
+                }
+                "apipost" -> {
+                    args.add("--sync-apipost")
+                    if (dryRun) args.add("--dry-run")
+                    val folderVal = (target?.apifoxTargetFolderId?.ifBlank { null } ?: state.apipostTargetFolder).trim()
+                    if (folderVal.isNotBlank()) {
+                        args.addAll(listOf("--target-folder-path", folderVal))
+                    }
+                    val overwrite = state.apipostOverwriteBehavior.trim().uppercase()
+                    if (overwrite.isNotBlank() && overwrite != "OVERWRITE_EXISTING") {
+                        args.addAll(listOf("--apipost-overwrite", overwrite))
+                    }
+                }
+                "spec" -> {
+                    if (!dryRun) {
+                        args.add("--apply")
+                    }
+                }
+                "config" -> {
+                    args.add("--sync")
+                    if (dryRun) args.add("--dry-run")
+                    val folderVal = target?.apifoxTargetFolderId?.trim().orEmpty()
+                    if (folderVal.isNotBlank()) {
+                        args.addAll(listOf("--target-folder-path", folderVal))
+                    }
+                }
+            }
+        }
+        return CommandSpec(args = args, env = buildEnv(tokens))
+    }
+
+    fun buildEnv(tokens: PlatformTokens): Map<String, String> {
+        val env = LinkedHashMap<String, String>()
+        if (tokens.apifoxToken.isNotBlank()) {
+            env["APIFOX_ACCESS_TOKEN"] = tokens.apifoxToken.trim()
+        }
+        if (tokens.postmanApiKey.isNotBlank()) {
+            env["POSTMAN_API_KEY"] = tokens.postmanApiKey.trim()
+        }
+        if (tokens.yapiToken.isNotBlank()) {
+            env["YAPI_TOKEN"] = tokens.yapiToken.trim()
+        }
+        if (tokens.apipostToken.isNotBlank()) {
+            env["APIPOST_TOKEN"] = tokens.apipostToken.trim()
+        }
+        return env
+    }
+
+    fun redactSecrets(text: String, tokens: PlatformTokens): String {
+        if (text.isEmpty()) return text
+        var out = text
+        val secrets = listOf(
+            tokens.apifoxToken.trim(),
+            tokens.postmanApiKey.trim(),
+            tokens.yapiToken.trim(),
+            tokens.apipostToken.trim()
+        ).filter { it.length >= 4 }
+        for (secret in secrets) {
+            out = out.replace(secret, "[REDACTED]")
+            val encoded = java.net.URLEncoder.encode(secret, StandardCharsets.UTF_8)
+            if (encoded != secret) {
+                out = out.replace(encoded, "[REDACTED]")
+                val pctEncoded = encoded.replace("+", "%20")
+                if (pctEncoded != encoded) {
+                    out = out.replace(pctEncoded, "[REDACTED]")
+                }
+            }
+        }
+        return out
+    }
+
     private fun appendSrcFlag(
-        project: Project,
+        projectBasePath: String?,
         args: MutableList<String>,
-        svc: DocSyncSettings,
+        s: DocSyncSettings.State,
         target: ResolvedTarget?
     ) {
-        val s = svc.state
         val srcDir = target?.srcDir?.ifBlank { null } ?: s.srcDir
         if (srcDir.isNotBlank()) {
             args.addAll(listOf("--src", srcDir))
-        } else {
-            val base = project.basePath
-            if (!base.isNullOrBlank()) {
-                val hasRc = File(base, ".docsyncrc.yaml").isFile || File(base, ".docsyncrc.yml").isFile
-                if (!hasRc) {
-                    args.addAll(listOf("--src", base))
-                }
+        } else if (!projectBasePath.isNullOrBlank()) {
+            val hasRc = File(projectBasePath, ".docsyncrc.yaml").isFile || File(projectBasePath, ".docsyncrc.yml").isFile
+            if (!hasRc) {
+                args.addAll(listOf("--src", projectBasePath))
             }
         }
     }
 
     private fun appendCommonFlags(
-        project: Project,
+        projectBasePath: String?,
         args: MutableList<String>,
-        svc: DocSyncSettings,
+        s: DocSyncSettings.State,
         target: ResolvedTarget?,
-        syncApifox: Boolean
+        syncTarget: Boolean
     ) {
-        val s = svc.state
-        appendSrcFlag(project, args, svc, target)
+        appendSrcFlag(projectBasePath, args, s, target)
 
-        val sourceType = svc.effectiveDocSourceType()
+        val sourceType = DocSyncSettings.effectiveCliSourceType(s, projectBasePath)
         when (sourceType) {
             "spec" -> if (s.specPath.isNotBlank()) {
-                args.addAll(listOf("--spec", s.specPath))
+                args.addAll(listOf("--spec", s.specPath.trim()))
             }
             "spec_url" -> if (s.specUrl.isNotBlank()) {
-                args.addAll(listOf("--spec-url", s.specUrl))
+                args.addAll(listOf("--spec-url", s.specUrl.trim()))
             }
-            "apifox" -> if (s.apifoxProjectId.isNotBlank()) {
-                args.addAll(listOf("--apifox-project", s.apifoxProjectId))
+            "apifox" -> {
+                if (s.apifoxProjectId.isNotBlank()) {
+                    args.addAll(listOf("--apifox-project", s.apifoxProjectId.trim()))
+                }
+                val mappedModule = target?.apifoxModuleId?.trim()?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+                val fallbackModule = s.apifoxModuleId.trim().takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+                val moduleId = mappedModule ?: fallbackModule
+                if (!moduleId.isNullOrBlank()) {
+                    args.addAll(listOf("--apifox-module", moduleId))
+                }
+                if (s.apifoxBaseUrl.isNotBlank()) {
+                    args.addAll(listOf("--apifox-base-url", s.apifoxBaseUrl.trim()))
+                }
+            }
+            "postman" -> {
+                if (s.postmanCollection.isNotBlank()) {
+                    args.addAll(listOf("--postman-collection", s.postmanCollection.trim()))
+                }
+                if (s.postmanBaseUrl.isNotBlank()) {
+                    args.addAll(listOf("--postman-base-url", s.postmanBaseUrl.trim()))
+                }
+            }
+            "yapi" -> {
+                if (s.yapiUrl.isNotBlank()) {
+                    args.addAll(listOf("--yapi-url", s.yapiUrl.trim()))
+                }
+                val mappedProject = target?.apifoxModuleId?.trim()?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+                val fallbackProject = s.yapiProjectId.trim().takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+                val yapiProject = mappedProject ?: fallbackProject
+                if (!yapiProject.isNullOrBlank()) {
+                    args.addAll(listOf("--yapi-project", yapiProject))
+                }
+                val yapiCat = (target?.apifoxTargetFolderId?.ifBlank { null } ?: s.yapiCat).trim()
+                if (yapiCat.isNotBlank()) {
+                    args.addAll(listOf("--yapi-cat", yapiCat))
+                }
+            }
+            "apipost" -> {
+                if (s.apipostProjectId.isNotBlank()) {
+                    args.addAll(listOf("--apipost-project", s.apipostProjectId.trim()))
+                }
+                if (s.apipostUrl.isNotBlank()) {
+                    args.addAll(listOf("--apipost-url", s.apipostUrl.trim()))
+                }
             }
             "config" -> {
                 // Use .docsyncrc.yaml without overriding doc source
             }
         }
 
-        if (syncApifox && s.apifoxProjectId.isNotBlank() && !args.contains("--apifox-project")) {
-            args.addAll(listOf("--apifox-project", s.apifoxProjectId))
-        }
-        val moduleId = target?.apifoxModuleId?.ifBlank { null } ?: s.apifoxModuleId
-        if (moduleId.isNotBlank() && (sourceType == "apifox" || syncApifox)) {
-            args.addAll(listOf("--apifox-module", moduleId))
-        }
-        if (s.apifoxBaseUrl.isNotBlank() && (sourceType == "apifox" || syncApifox)) {
-            args.addAll(listOf("--apifox-base-url", s.apifoxBaseUrl))
+        if (syncTarget && sourceType == "apifox") {
+            if (s.apifoxProjectId.isNotBlank() && !args.contains("--apifox-project")) {
+                args.addAll(listOf("--apifox-project", s.apifoxProjectId.trim()))
+            }
         }
         if (s.uiLang.isNotBlank() && s.uiLang != "auto") {
             args.addAll(listOf("--ui-lang", s.uiLang))
@@ -383,9 +620,19 @@ object DocSyncCliRunner {
         }
     }
 
-    private fun buildEnv(svc: DocSyncSettings): Map<String, String> {
-        val token = svc.getApifoxToken()
-        return if (token.isNotBlank()) mapOf("APIFOX_ACCESS_TOKEN" to token) else emptyMap()
+    private fun execRedacted(
+        project: Project,
+        cliPath: String,
+        spec: CommandSpec,
+        tokens: PlatformTokens,
+        indicator: ProgressIndicator? = null,
+        timeoutMs: Int = 60_000
+    ): CliResult {
+        val res = exec(project, cliPath, spec.args, spec.env, indicator, timeoutMs)
+        return res.copy(
+            stdout = redactSecrets(res.stdout, tokens),
+            stderr = redactSecrets(res.stderr, tokens)
+        )
     }
 
     private fun exec(

@@ -24,7 +24,7 @@ object EndpointDiffViewer {
                 val right = """
                     此接口为僵尸端点（文档中存在但代码已移除）。
                     DocSync 不会为僵尸接口生成代码补丁。
-                    可在工具窗口使用「标记废弃」或从 Apifox / OpenAPI 文档中下线该接口。
+                    可在工具窗口使用「标记废弃」或从目标文档平台 / OpenAPI 文档中下线该接口。
                 """.trimIndent()
                 showDiff(project, drift, left, right)
             }
@@ -41,7 +41,7 @@ object EndpointDiffViewer {
                 val patchRes = DocSyncCliRunner.runPatch(
                     project = project,
                     endpointFilter = drift.key,
-                    syncApifox = false,
+                    syncTarget = false,
                     target = target
                 )
                 val right = if (patchRes.exitCode == 0 && patchRes.stdout.isNotBlank()) {

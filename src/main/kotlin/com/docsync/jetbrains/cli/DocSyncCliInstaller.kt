@@ -4,6 +4,7 @@ import com.docsync.jetbrains.settings.DocSyncSettings
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.Task
@@ -50,7 +51,7 @@ object DocSyncCliInstaller {
                     if (!result.alreadyUpToDate || settings.state.cliPath.isBlank()) {
                         settings.state.cliPath = result.executablePath
                     }
-                    ApplicationManager.getApplication().invokeLater {
+                    ApplicationManager.getApplication().invokeLater({
                         val title = if (result.alreadyUpToDate) {
                             "DocSync CLI 已是最新版本 (${result.version})"
                         } else {
@@ -66,10 +67,10 @@ object DocSyncCliInstaller {
                             .createNotification(title, body, NotificationType.INFORMATION)
                             .notify(project)
                         onSuccess(result)
-                    }
+                    }, ModalityState.any())
                 } catch (e: Exception) {
                     val msg = e.message ?: e.toString()
-                    ApplicationManager.getApplication().invokeLater {
+                    ApplicationManager.getApplication().invokeLater({
                         NotificationGroupManager.getInstance()
                             .getNotificationGroup("DocSync Notifications")
                             .createNotification(
@@ -79,7 +80,7 @@ object DocSyncCliInstaller {
                             )
                             .notify(project)
                         onFailure(msg)
-                    }
+                    }, ModalityState.any())
                 }
             }
         })
