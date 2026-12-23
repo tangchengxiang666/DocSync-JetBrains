@@ -1,5 +1,6 @@
 package com.docsync.jetbrains.ui
 
+import com.docsync.jetbrains.settings.DocSyncSettings
 import com.docsync.jetbrains.settings.ResolvedTarget
 import com.docsync.jetbrains.spring.SpringEndpoint
 import com.docsync.jetbrains.spring.SpringEndpointLineMarkerProvider
@@ -22,8 +23,13 @@ class PatchPreviewDialog(
     private val project: Project,
     private val titleLabel: String,
     private val patchJson: String,
-    private val onConfirmSync: () -> Unit
+    private val onConfirmSync: (() -> Unit)? = null
 ) : DialogWrapper(project) {
+
+    private val settings = DocSyncSettings.getInstance(project)
+    private val platformName = settings.activePlatformDisplayName()
+    private val canSync = onConfirmSync != null && settings.isSyncTargetConfigured()
+    private val syncDisabledReason = settings.syncDisabledReason()
 
     constructor(
         project: Project,
@@ -35,15 +41,24 @@ class PatchPreviewDialog(
         titleLabel = endpoint.key + (target?.matchedRule?.let { " [$it]" }.orEmpty()),
         patchJson = patchJson,
         onConfirmSync = {
-            SpringEndpointLineMarkerProvider.syncSingleEndpointToApifox(project, endpoint, target)
+            SpringEndpointLineMarkerProvider.syncSingleEndpoint(project, endpoint.key, target)
         }
     )
 
     init {
         title = "DocSync OpenAPI 3.0.3 补丁预览 — $titleLabel"
-        setOKButtonText("同步到 Apifox")
+        setOKButtonText("同步到 $platformName")
         setCancelButtonText("关闭")
         init()
+        if (!canSync) {
+            isOKActionEnabled = false
+            okAction.putValue(
+                Action.SHORT_DESCRIPTION,
+                syncDisabledReason ?: "当前文档源为只读或未配置同步目标，仅支持预览与复制 JSON"
+            )
+        } else {
+            okAction.putValue(Action.SHORT_DESCRIPTION, "增量同步此补丁到 $platformName")
+        }
     }
 
     override fun createCenterPanel(): JComponent {
@@ -54,6 +69,14 @@ class PatchPreviewDialog(
         return JPanel(BorderLayout()).apply {
             preferredSize = Dimension(780, 540)
             add(JBScrollPane(textArea), BorderLayout.CENTER)
+        }
+    }
+
+    override fun createActions(): Array<Action> {
+        return if (onConfirmSync == null) {
+            arrayOf(cancelAction)
+        } else {
+            super.createActions()
         }
     }
 
@@ -68,6 +91,6 @@ class PatchPreviewDialog(
 
     override fun doOKAction() {
         super.doOKAction()
-        onConfirmSync()
+        onConfirmSync?.invoke()
     }
 }

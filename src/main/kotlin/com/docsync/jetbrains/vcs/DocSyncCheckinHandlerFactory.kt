@@ -108,8 +108,16 @@ private class DocSyncCheckinHandler(
                         if (!settings.isDocSourceConfigured(project.basePath)) {
                             return CommitCheckOutcome.NotConfigured
                         }
-                        val apifoxSyncConfigured = settings.isApifoxSyncConfigured(project.basePath)
-                        return runIncrementalCheck(groupedFiles, apifoxSyncConfigured, indicator)
+                        val syncTargetConfigured = settings.isSyncTargetConfigured(project.basePath)
+                        val disabledReason = settings.syncDisabledReason(project.basePath)
+                        val platformName = settings.activePlatformDisplayName(project.basePath)
+                        return runIncrementalCheck(
+                            groupedFiles = groupedFiles,
+                            syncTargetConfigured = syncTargetConfigured,
+                            syncDisabledReason = disabledReason,
+                            platformName = platformName,
+                            indicator = indicator
+                        )
                     }
                 }
             )
@@ -144,7 +152,9 @@ private class DocSyncCheckinHandler(
             is CommitCheckOutcome.Success -> handleCheckReport(
                 report = outcome.report,
                 rows = outcome.rows,
-                canSyncApifox = outcome.apifoxSyncConfigured
+                canSyncTarget = outcome.syncTargetConfigured,
+                syncDisabledReason = outcome.syncDisabledReason,
+                platformName = outcome.platformName
             )
         }
     }
@@ -152,7 +162,9 @@ private class DocSyncCheckinHandler(
     private fun handleCheckReport(
         report: DriftReport,
         rows: List<DocSyncToolWindowFactory.ReportRowData>,
-        canSyncApifox: Boolean
+        canSyncTarget: Boolean,
+        syncDisabledReason: String?,
+        platformName: String
     ): ReturnResult {
         if (report.breakingCount == 0) {
             if (report.warningCount > 0) {
@@ -172,22 +184,17 @@ private class DocSyncCheckinHandler(
             return ReturnResult.COMMIT
         }
 
-        val syncDisabledReason = if (!canSyncApifox) {
-            "未配置 Apifox 项目 ID 或 Access Token，请先在 Settings → Tools → DocSync 中配置"
-        } else {
-            null
-        }
-
         val dialog = DocSyncCommitGateDialog(
             project = project,
             report = report,
-            canSyncApifox = canSyncApifox,
-            syncDisabledReason = syncDisabledReason
+            canSyncTarget = canSyncTarget,
+            syncDisabledReason = syncDisabledReason,
+            platformName = platformName
         )
         dialog.show()
 
         return when (dialog.decision) {
-            DocSyncCommitGateDialog.Decision.SYNC_AND_COMMIT -> syncDriftedEndpointsAndCommit(rows)
+            DocSyncCommitGateDialog.Decision.SYNC_AND_COMMIT -> syncDriftedEndpointsAndCommit(rows, platformName)
             DocSyncCommitGateDialog.Decision.OPEN_TOOL_WINDOW -> {
                 DocSyncToolWindowFactory.showReport(project, report, rows, " [Commit 门禁]")
                 ReturnResult.CANCEL
@@ -198,7 +205,8 @@ private class DocSyncCheckinHandler(
     }
 
     private fun syncDriftedEndpointsAndCommit(
-        rows: List<DocSyncToolWindowFactory.ReportRowData>
+        rows: List<DocSyncToolWindowFactory.ReportRowData>,
+        platformName: String
     ): ReturnResult {
         val syncableRows = rows.filter { !it.drift.isZombie }
         if (syncableRows.isEmpty()) {
@@ -210,7 +218,7 @@ private class DocSyncCheckinHandler(
             ProgressManager.getInstance().run(
                 object : Task.WithResult<SyncOutcome, Exception>(
                     project,
-                    "DocSync: 正在同步 ${syncableRows.size} 个接口到 Apifox...",
+                    "DocSync: 正在同步 ${syncableRows.size} 个接口到 $platformName...",
                     true
                 ) {
                     override fun compute(indicator: ProgressIndicator): SyncOutcome {
@@ -231,7 +239,7 @@ private class DocSyncCheckinHandler(
                             val res = DocSyncCliRunner.runPatchMultiple(
                                 project = project,
                                 endpointFilters = targetRows.map { it.drift.key },
-                                syncApifox = true,
+                                syncTarget = true,
                                 dryRun = false,
                                 target = target,
                                 indicator = indicator
@@ -254,7 +262,7 @@ private class DocSyncCheckinHandler(
         } catch (_: ProcessCanceledException) {
             return ReturnResult.CANCEL
         } catch (e: Exception) {
-            LOG.warn("DocSync commit gate Apifox sync failed unexpectedly", e)
+            LOG.warn("DocSync commit gate sync failed unexpectedly", e)
             DocSyncPlatformSupport.notifyCliError(
                 project,
                 "DocSync 同步失败（已取消提交）",
@@ -268,11 +276,11 @@ private class DocSyncCheckinHandler(
                 DocSyncPlatformSupport.notifyInfo(
                     project,
                     "DocSync 同步成功，正在继续提交",
-                    "已增量同步 ${syncOutcome.count} 个接口到 Apifox，本次 Git 提交已自动放行。"
+                    "已增量同步 ${syncOutcome.count} 个接口到 $platformName，本次 Git 提交已自动放行。"
                 )
                 DocSyncToolWindowFactory.appendOutput(
                     project,
-                    "[COMMIT GATE SYNC OK] (${syncOutcome.count} endpoints)\n${syncOutcome.detail}\n"
+                    "[COMMIT GATE SYNC OK] (${syncOutcome.count} endpoints → $platformName)\n${syncOutcome.detail}\n"
                 )
                 ReturnResult.COMMIT
             }
@@ -295,7 +303,9 @@ private class DocSyncCheckinHandler(
 
     private fun runIncrementalCheck(
         groupedFiles: Map<ResolvedTarget, List<File>>,
-        apifoxSyncConfigured: Boolean,
+        syncTargetConfigured: Boolean,
+        syncDisabledReason: String?,
+        platformName: String,
         indicator: ProgressIndicator
     ): CommitCheckOutcome {
         indicator.isIndeterminate = groupedFiles.size <= 1
@@ -374,7 +384,13 @@ private class DocSyncCheckinHandler(
             zombieCount = zombie,
             endpoints = endpoints
         )
-        return CommitCheckOutcome.Success(mergedReport, rows, apifoxSyncConfigured)
+        return CommitCheckOutcome.Success(
+            report = mergedReport,
+            rows = rows,
+            syncTargetConfigured = syncTargetConfigured,
+            syncDisabledReason = syncDisabledReason,
+            platformName = platformName
+        )
     }
 
     private fun resolveTargetGroups(
@@ -424,7 +440,9 @@ private class DocSyncCheckinHandler(
         data class Success(
             val report: DriftReport,
             val rows: List<DocSyncToolWindowFactory.ReportRowData>,
-            val apifoxSyncConfigured: Boolean
+            val syncTargetConfigured: Boolean,
+            val syncDisabledReason: String?,
+            val platformName: String
         ) : CommitCheckOutcome()
     }
 

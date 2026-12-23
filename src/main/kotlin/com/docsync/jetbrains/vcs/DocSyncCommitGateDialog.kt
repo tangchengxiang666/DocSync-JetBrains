@@ -34,8 +34,9 @@ import javax.swing.table.DefaultTableModel
 class DocSyncCommitGateDialog(
     project: Project,
     private val report: DriftReport,
-    private val canSyncApifox: Boolean,
-    private val syncDisabledReason: String?
+    private val canSyncTarget: Boolean,
+    private val syncDisabledReason: String?,
+    private val platformName: String = "目标文档平台"
 ) : DialogWrapper(project, true) {
 
     enum class Decision {
@@ -157,17 +158,17 @@ class DocSyncCommitGateDialog(
     }
 
     override fun createActions(): Array<Action> {
-        val syncAction = object : DialogWrapperAction("一键同步到 Apifox 并提交") {
+        val syncAction = object : DialogWrapperAction("一键同步到 $platformName 并提交") {
             init {
                 putValue(Action.SMALL_ICON, AllIcons.Actions.Upload)
-                val enabled = canSyncApifox && syncableCount > 0
+                val enabled = canSyncTarget && syncableCount > 0
                 isEnabled = enabled
                 if (!enabled) {
                     val reason = syncDisabledReason
-                        ?: if (syncableCount == 0) "当前漂移仅包含僵尸接口，无需同步" else "未配置 Apifox 项目 ID 或 Access Token"
+                        ?: if (syncableCount == 0) "当前漂移仅包含僵尸接口，无需同步" else "未配置可同步的文档平台"
                     putValue(Action.SHORT_DESCRIPTION, reason)
                 } else {
-                    putValue(Action.SHORT_DESCRIPTION, "增量同步本次漂移的 $syncableCount 个接口到 Apifox，成功后自动继续提交")
+                    putValue(Action.SHORT_DESCRIPTION, "增量同步本次漂移的 $syncableCount 个接口到 $platformName，成功后自动继续提交")
                 }
             }
 

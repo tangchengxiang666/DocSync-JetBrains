@@ -73,12 +73,13 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
         if (lineText.isEmpty()) return null
 
         val route = detectRoute(lang, lineText, doc.charsSequence, lineStart) ?: return null
+        val platformName = DocSyncSettings.getInstance(element.project).activePlatformDisplayName()
 
         return LineMarkerInfo(
             element,
             element.textRange,
             DocSyncIcons.Logo,
-            { "DocSync: ${route.key} (点击检测漂移或同步到 Apifox)" },
+            { "DocSync: ${route.key} (点击检测漂移或同步到 $platformName)" },
             { mouseEvent, elt ->
                 val (target, sourceFile) = ApplicationManager.getApplication().runReadAction<Pair<ResolvedTarget, String?>> {
                     resolveTarget(elt) to elt.containingFile?.virtualFile?.path
@@ -279,8 +280,13 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
         target: ResolvedTarget,
         sourceFile: String?
     ) {
+        val settings = DocSyncSettings.getInstance(project)
+        val platformName = settings.activePlatformDisplayName()
+        val canSync = settings.isSyncTargetConfigured()
+        val disabledReason = settings.syncDisabledReason()
+
         val actions = listOf(
-            RouteAction.SYNC_APIFOX,
+            RouteAction.SYNC_TARGET,
             RouteAction.GENERATE_HTTP_REQUEST,
             RouteAction.PREVIEW_PATCH,
             RouteAction.CHECK_DRIFT,
@@ -288,12 +294,24 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
         )
         val titleSuffix = target.matchedRule?.let { " [$it]" }.orEmpty()
         val step = object : BaseListPopupStep<RouteAction>("DocSync · ${route.key}$titleSuffix", actions) {
-            override fun getTextFor(value: RouteAction): String = value.label
+            override fun getTextFor(value: RouteAction): String = when (value) {
+                RouteAction.SYNC_TARGET -> if (canSync) {
+                    "同步当前接口到 $platformName (Sync to $platformName)"
+                } else {
+                    "同步当前接口到 $platformName（不可用：${disabledReason ?: "未配置"}）"
+                }
+                else -> value.label
+            }
+
+            override fun isSelectable(value: RouteAction): Boolean =
+                value != RouteAction.SYNC_TARGET || canSync
+
             override fun getIconFor(value: RouteAction): Icon = value.icon
+
             override fun onChosen(selectedValue: RouteAction, finalChoice: Boolean): PopupStep<*>? {
                 return doFinalStep {
                     when (selectedValue) {
-                        RouteAction.SYNC_APIFOX -> syncRoute(project, route, target, sourceFile)
+                        RouteAction.SYNC_TARGET -> syncRoute(project, route, target, sourceFile)
                         RouteAction.GENERATE_HTTP_REQUEST -> DocSyncHttpScratchOpener.openForEndpoint(
                             project = project,
                             method = route.method,
@@ -314,9 +332,10 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
 
     private fun syncRoute(project: Project, route: DetectedRoute, target: ResolvedTarget, sourceFile: String?) {
         DocSyncPlatformSupport.saveAllDocumentsNow()
+        val platformName = DocSyncSettings.getInstance(project).activePlatformDisplayName()
         ProgressManager.getInstance().run(object : Task.Backgroundable(
             project,
-            "DocSync: 正在同步 ${route.key} 到 Apifox...",
+            "DocSync: 正在同步 ${route.key} 到 $platformName...",
             true
         ) {
             override fun run(indicator: ProgressIndicator) {
@@ -324,19 +343,19 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
                 val res = DocSyncCliRunner.runPatch(
                     project = project,
                     endpointFilter = route.key,
-                    syncApifox = true,
+                    syncTarget = true,
                     dryRun = false,
                     target = target,
                     fileFilter = sourceFile
                 )
                 ApplicationManager.getApplication().invokeLater {
                     if (res.exitCode == 0) {
-                        val detail = res.stderr.ifBlank { "已安全增量同步 ${route.key} 到 Apifox。" }
+                        val detail = res.stderr.ifBlank { "已安全增量同步 ${route.key} 到 $platformName。" }
                         NotificationGroupManager.getInstance()
                             .getNotificationGroup("DocSync Notifications")
                             .createNotification("DocSync 同步成功", detail, NotificationType.INFORMATION)
                             .notify(project)
-                        DocSyncToolWindowFactory.appendOutput(project, "[SYNC OK] ${route.key}\n$detail\n")
+                        DocSyncToolWindowFactory.appendOutput(project, "[SYNC OK] ${route.key} → $platformName\n$detail\n")
                     } else {
                         DocSyncPlatformSupport.notifyCliError(project, "DocSync 同步失败", res)
                     }
@@ -347,6 +366,7 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
 
     private fun previewRoute(project: Project, route: DetectedRoute, target: ResolvedTarget, sourceFile: String?) {
         DocSyncPlatformSupport.saveAllDocumentsNow()
+        val canSync = DocSyncSettings.getInstance(project).isSyncTargetConfigured()
         ProgressManager.getInstance().run(object : Task.Backgroundable(
             project,
             "DocSync: 正在生成 ${route.key} OpenAPI 补丁...",
@@ -357,7 +377,7 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
                 val res = DocSyncCliRunner.runPatch(
                     project = project,
                     endpointFilter = route.key,
-                    syncApifox = false,
+                    syncTarget = false,
                     target = target,
                     fileFilter = sourceFile
                 )
@@ -367,7 +387,11 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
                             project = project,
                             titleLabel = route.key,
                             patchJson = res.stdout,
-                            onConfirmSync = { syncRoute(project, route, target, sourceFile) }
+                            onConfirmSync = if (canSync) {
+                                { syncRoute(project, route, target, sourceFile) }
+                            } else {
+                                null
+                            }
                         ).show()
                     } else {
                         DocSyncPlatformSupport.notifyCliError(project, "DocSync 生成补丁失败", res)
@@ -403,7 +427,7 @@ class MultiLangEndpointLineMarkerProvider : LineMarkerProvider {
     }
 
     private enum class RouteAction(val label: String, val icon: Icon) {
-        SYNC_APIFOX("同步当前接口到 Apifox (Sync to Apifox)", AllIcons.Actions.Upload),
+        SYNC_TARGET("同步当前接口", AllIcons.Actions.Upload),
         GENERATE_HTTP_REQUEST("生成 HTTP Client (.http) 调试请求", AllIcons.Actions.Execute),
         PREVIEW_PATCH("预览 OpenAPI 3.0.3 补丁 (Preview Patch)", AllIcons.Actions.Preview),
         CHECK_DRIFT("检测接口漂移 (Check Drift)", AllIcons.Actions.Find),

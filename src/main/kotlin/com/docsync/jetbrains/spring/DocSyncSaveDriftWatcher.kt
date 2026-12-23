@@ -149,6 +149,10 @@ class DocSyncDriftBannerProvider : EditorNotificationProvider {
         val report = DocSyncFileDriftState.getInstance(project).getReport(file) ?: return null
         if (report.driftedEndpoints <= 0) return null
 
+        val settings = DocSyncSettings.getInstance(project)
+        val platformName = settings.activePlatformDisplayName()
+        val canSync = settings.isSyncTargetConfigured()
+
         return Function { editor ->
             val status = if (report.breakingCount > 0) {
                 EditorNotificationPanel.Status.Warning
@@ -159,8 +163,10 @@ class DocSyncDriftBannerProvider : EditorNotificationProvider {
                 text = "DocSync: 检测到本文件有 ${report.driftedEndpoints} 个接口存在文档漂移" +
                     "（破坏性 ${report.breakingCount} · 警告 ${report.warningCount}）"
 
-                createActionLabel("⚡ 一键同步本文件接口") {
-                    syncCurrentFile(project, file, report)
+                if (canSync) {
+                    createActionLabel("一键同步本文件接口到 $platformName") {
+                        syncCurrentFile(project, file, report)
+                    }
                 }
                 createActionLabel("查看比对面板") {
                     ToolWindowManager.getInstance(project).getToolWindow("DocSync")?.show()
@@ -181,14 +187,22 @@ class DocSyncDriftBannerProvider : EditorNotificationProvider {
         val keys = report.endpoints.filter { !it.isZombie }.map { it.key }
         if (keys.isEmpty()) return
         val settings = DocSyncSettings.getInstance(project)
+        val platformName = settings.activePlatformDisplayName()
         val modName = ApplicationManager.getApplication().runReadAction<String?> {
             ModuleUtilCore.findModuleForFile(file, project)?.name
         }
-        val target = settings.resolveTarget(modName, file.path)
+        val base = project.basePath?.replace('\\', '/')?.trimEnd('/')
+        val normPath = file.path.replace('\\', '/')
+        val relPath = if (!base.isNullOrBlank() && normPath.startsWith("$base/", ignoreCase = true)) {
+            normPath.substring(base.length + 1)
+        } else {
+            normPath
+        }
+        val target = settings.resolveTarget(modName, relPath)
 
         ProgressManager.getInstance().run(object : Task.Backgroundable(
             project,
-            "DocSync: 正在同步 ${file.name} 中的 ${keys.size} 个接口到 Apifox...",
+            "DocSync: 正在同步 ${file.name} 中的 ${keys.size} 个接口到 $platformName...",
             true
         ) {
             override fun run(indicator: ProgressIndicator) {
@@ -196,7 +210,7 @@ class DocSyncDriftBannerProvider : EditorNotificationProvider {
                 val res = DocSyncCliRunner.runPatchMultiple(
                     project = project,
                     endpointFilters = keys,
-                    syncApifox = true,
+                    syncTarget = true,
                     dryRun = false,
                     target = target,
                     fileFilter = file.path
@@ -204,12 +218,12 @@ class DocSyncDriftBannerProvider : EditorNotificationProvider {
                 ApplicationManager.getApplication().invokeLater {
                     if (res.exitCode == 0) {
                         DocSyncFileDriftState.getInstance(project).clearFile(file)
-                        val detail = res.stderr.ifBlank { "已安全增量同步 ${file.name} 中的 ${keys.size} 个接口到 Apifox。" }
+                        val detail = res.stderr.ifBlank { "已安全增量同步 ${file.name} 中的 ${keys.size} 个接口到 $platformName。" }
                         NotificationGroupManager.getInstance()
                             .getNotificationGroup("DocSync Notifications")
                             .createNotification("DocSync 同步成功", detail, NotificationType.INFORMATION)
                             .notify(project)
-                        DocSyncToolWindowFactory.appendOutput(project, "[AUTO-SYNC OK] ${file.name}\n$detail\n")
+                        DocSyncToolWindowFactory.appendOutput(project, "[AUTO-SYNC OK] ${file.name} → $platformName\n$detail\n")
                     } else {
                         DocSyncPlatformSupport.notifyCliError(project, "DocSync 同步失败", res)
                     }
