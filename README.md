@@ -4,22 +4,23 @@
 [![Release](https://img.shields.io/github/v/release/tangchengxiang666/DocSync-JetBrains)](https://github.com/tangchengxiang666/DocSync-JetBrains/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-**[DocSync](https://github.com/tangchengxiang666/DocSync)** 官方 JetBrains 全家桶可视化插件（支持 **IntelliJ IDEA / GoLand / PyCharm / WebStorm 2024.1+**）。
+**[DocSync](https://github.com/tangchengxiang666/DocSync)** 官方 JetBrains 全家桶可视化插件（支持 **IntelliJ IDEA / GoLand / PyCharm / WebStorm / Rider 2024.1+**）。
 
-无需启动后端服务，在 IDE 内直接检测代码与 OpenAPI / Swagger / Apifox 文档的字段级漂移，并一键安全同步回 Apifox。
+无需启动后端服务，在 IDE 内直接检测代码与 OpenAPI / Swagger / Apifox 文档的字段级漂移，支持提交前破坏性变更门禁、一键生成 `.http` 调试请求，并安全增量同步回 Apifox。
 
 ## 核心功能
 
-- **多语言行号 Gutter 图标**：在 Spring Boot (Java/Kotlin)、Gin (Go)、FastAPI (Python)、NestJS (TS) 接口定义旁点击绿色图标，一键同步单个接口、预览增量补丁或检测漂移
-- **可视化接口比对面板**：按 `BREAKING` / `WARNING` / `ZOMBIE` 与模块范围筛选，支持双击接口直达方法、双击字段穿透泛型直达 DTO/VO 源码
-- **多模块自动分组扫描与同步**：支持 Spring Cloud / Maven / Gradle 多模块映射，跨模块批量勾选同步时自动路由到对应的 Apifox Module ID 与目录
-- **保存时漂移提醒 & 增量扫描**：可自定义 `git diff` 基准分支（如 `origin/main`、`origin/dev`）与 Apifox 已有接口覆盖策略
-- **开箱即用**：内置 `docsync` CLI 一键安装/升级、版本防呆提示、Apifox Token 加密存储（`PasswordSafe`）及 MCP 一键配置
+- **Git 提交前契约门禁（Commit Check）**：在 Git Commit 面板内置「提交前检测 DocSync 接口漂移」开关，仅扫描本次待提交的受影响接口；发现 `BREAKING` 变更弹窗拦截，支持「一键同步到 Apifox 并提交」「查看比对面板 / Diff」「仍要提交」「取消提交」
+- **跨语言一键生成 `.http` 调试请求**：在任意支持语言的 Gutter 图标或 ToolWindow 接口右键菜单一键生成 JetBrains HTTP Client `.http` 临时文件，自动展开请求体 JSON 示例（含循环 `$ref` 防护）、URL 编码与路径变量
+- **行内漂移波浪线与原生左右双栏 Diff**：在编辑器代码行内实时标出接口漂移并提供快捷修复，支持打开 IntelliJ 原生左右双栏 Schema Diff 对比代码与文档结构
+- **多语言行号 Gutter 图标**：覆盖 Spring Boot (Java/Kotlin)、Gin (Go)、FastAPI / Flask / Django (Python)、NestJS / Express (TS/JS)、ASP.NET Core (C#)，点击图标一键同步单个接口、生成 `.http`、预览补丁或检测漂移
+- **可视化接口比对面板 & 多模块分组同步**：按 `BREAKING` / `WARNING` / `ZOMBIE` 与模块范围筛选，双击接口直达方法、双击字段穿透泛型直达 DTO/VO 源码；支持 Spring Cloud / Maven / Gradle 多模块映射自动路由至对应 Apifox Module ID 与目录
+- **原生体验与开箱即用**：统一采用 IntelliJ 原生 `AllIcons` SVG 图标与深浅色主题自适应，内置 `docsync` CLI 一键安装/升级、版本防呆提示、`PasswordSafe` 加密存储及 MCP 一键配置
 
 ## 安装方式
 
 ### 方式一：JetBrains Marketplace 安装（推荐）
-打开 IntelliJ IDEA / GoLand / PyCharm / WebStorm → `Settings → Plugins → Marketplace` → 搜索 **`DocSync`** → 点击 **Install**。
+打开 IntelliJ IDEA / GoLand / PyCharm / WebStorm / Rider → `Settings → Plugins → Marketplace` → 搜索 **`DocSync`** → 点击 **Install**。
 
 ### 方式二：离线包安装
 前往 [Releases](https://github.com/tangchengxiang666/DocSync-JetBrains/releases) 下载 `DocSync-JetBrains-x.y.z.zip`，在 IDE 中选择 `Settings → Plugins → ⚙️ → Install Plugin from Disk...` 安装。
